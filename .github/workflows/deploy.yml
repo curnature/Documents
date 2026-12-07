@@ -4,19 +4,37 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      target:
+        description: VPS to deploy to
+        type: choice
+        required: true
+        default: phoenix
+        options:
+          - phoenix
+          - la
+          - both
+
+permissions:
+  contents: read
+
+env:
+  SITE_PATH: VitePress/docs/.vitepress/dist
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: VitePress/package-lock.json
 
@@ -28,13 +46,93 @@ jobs:
         working-directory: VitePress
         run: npm run docs:build
 
-      - name: Deploy to VPS via rsync
+      - name: Upload built site
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vitepress-site
+          path: ${{ env.SITE_PATH }}
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  deploy-la:
+    name: Deploy to LA
+    needs: build
+    if: github.event_name == 'push' || inputs.target == 'la' || inputs.target == 'both'
+    concurrency:
+      group: deploy-vitepress-la
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download built site
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: vitepress-site
+          path: ${{ env.SITE_PATH }}
+
+      - name: Deploy to LA via rsync
         uses: easingthemes/ssh-deploy@main
         env:
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_KEY }}
           REMOTE_HOST: ${{ secrets.SERVER_IP }}
           REMOTE_USER: ${{ secrets.SERVER_USER }}
           REMOTE_PORT: ${{ secrets.SERVER_PORT }}
-          # The trailing slash on SOURCE is very important! It tells rsync to copy the contents, not the folder itself.
-          SOURCE: "VitePress/docs/.vitepress/dist/"
+          SOURCE: ${{ env.SITE_PATH }}/
           TARGET: "/var/www/html/"
+
+  deploy-phoenix:
+    name: Deploy to Phoenix
+    needs: build
+    # Enable PHOENIX_AUTO_DEPLOY after the first successful manual deployment.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'phoenix' || inputs.target == 'both')) ||
+      (github.event_name == 'push' && vars.PHOENIX_AUTO_DEPLOY == 'true')
+    concurrency:
+      group: deploy-vitepress-phoenix
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download built site
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: vitepress-site
+          path: ${{ env.SITE_PATH }}
+
+      - name: Deploy to Phoenix via restricted rsync
+        shell: bash
+        env:
+          PHOENIX_HOST: ${{ secrets.PHOENIX_HOST }}
+          PHOENIX_PORT: ${{ secrets.PHOENIX_PORT }}
+          PHOENIX_DEPLOY_KEY: ${{ secrets.PHOENIX_DEPLOY_KEY }}
+          PHOENIX_HOST_KEY: ${{ secrets.PHOENIX_HOST_KEY }}
+        run: |
+          : "${PHOENIX_HOST:?Set the PHOENIX_HOST Actions secret}"
+          : "${PHOENIX_PORT:?Set the PHOENIX_PORT Actions secret}"
+          : "${PHOENIX_DEPLOY_KEY:?Set the PHOENIX_DEPLOY_KEY Actions secret}"
+          : "${PHOENIX_HOST_KEY:?Set the PHOENIX_HOST_KEY Actions secret}"
+          test -s "$SITE_PATH/index.html"
+
+          umask 077
+          printf '%s\n' "$PHOENIX_DEPLOY_KEY" | tr -d '\r' > "$RUNNER_TEMP/phoenix-key"
+          printf 'phoenix %s\n' "$PHOENIX_HOST_KEY" | tr -d '\r' > "$RUNNER_TEMP/phoenix-known-hosts"
+          cat > "$RUNNER_TEMP/phoenix-ssh.conf" <<EOF
+          Host phoenix
+            HostName $PHOENIX_HOST
+            Port $PHOENIX_PORT
+            User blogdeploy
+            IdentityFile "$RUNNER_TEMP/phoenix-key"
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            HostKeyAlias phoenix
+            UserKnownHostsFile "$RUNNER_TEMP/phoenix-known-hosts"
+            GlobalKnownHostsFile /dev/null
+          EOF
+
+          # Phoenix's rrsync key scopes this relative destination to the blog web root.
+          rsync -rtz --delay-updates --itemize-changes \
+            -e "ssh -F '$RUNNER_TEMP/phoenix-ssh.conf'" \
+            "$SITE_PATH/" phoenix:./

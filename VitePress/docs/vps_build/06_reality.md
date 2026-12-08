@@ -1,204 +1,86 @@
-## VLESS + REALITY + VISION working (first on non-443 port)
+# 6. Test a VLESS service with REALITY and Vision
 
-In this section, we create a minimal Xray configuration for `VLESS + REALITY + VISION` and make it work first on a non-443 port (e.g., `4433`).
+First check the Xray service and configuration permissions in [Chapter 5](./05_xray.md). Start on TCP `4433` so you can test a client without moving any existing service on `443`. Check port usage and the host and provider firewall rules using [Chapter 16](./16_audit_and_harden.md). Allow the test port from your intended clients while testing.
 
-Goal: the client (Android V2rayNG) can connect, and the server `access.log` shows traffic.
+## 6.1 Generate credentials for the test profile
 
----
+Run these on the VPS in a private session. Use OpenSSL for the short ID:
 
-## 6.1 Decide the first test port and open firewall
+```bash
+/usr/local/bin/xray uuid
+/usr/local/bin/xray x25519
+openssl rand -hex 8
+```
 
-Before sharing port 443 with nginx, we first test Xray on a dedicated port to isolate any configuration issues .
+Keep the X25519 private key on the server. Client apps label the corresponding client value **Public key** or **Password** depending on their version. Keep the client profile, UUID, and short ID private. If a private key was shared, generate a fresh pair, update the server and client profiles, and verify a connection with the new credentials.
 
-+ pick a test port (example: `4433`)
-+ ensure this port is allowed in your firewall:
-  ``` shell
-  sudo ufw allow 4433/tcp
-  ```
+## 6.2 Configure the server
 
----
+Use a TLS endpoint you control that supports TLS 1.3 and accepts the name in `serverNames`. The destination must be reachable from the VPS and resolve independently of the Xray listener. If you move the listener later, confirm the destination still reaches the TLS service. [REALITY field reference](https://xtls.github.io/en/config/transports/reality.html)
 
-## 6.2 Generate REALITY keys (x25519)
+For a new installation, open `/usr/local/etc/xray/config.json` with `sudoedit` and fill in the values below. For an existing service, back up its configuration and merge the inbound in the correct file. Keep its existing outbound and routing entries. The example uses the current `users`, `method`, and `target` field names. Older working configurations may show the supported names `clients`, `network`, and `dest`. Use one name for each field and validate against the installed core. [VLESS inbound reference](https://xtls.github.io/en/config/inbounds/vless.html) · [Transport reference](https://xtls.github.io/en/config/transport.html)
 
-REALITY requires an x25519 key pair. Note: Newer Xray versions use confusing terminology in their output .
-
-+ generate the keys:
-  ``` shell
-  /usr/local/bin/xray x25519
-  ```
-+ the output will look like this :
-  ``` shell
-  PrivateKey: EOM_0M2Sw-YOUR_PRIVATE_KEY_LYApCNUskI7qfymc
-  Password: BwtllsQkQiYOURPASSWORD4WzzwS2X70zceRjo
-  Hash32: X7qELoC81uYOURHASH32vQaQNT54PSmcNR_8
-  ```
-Crucial Mapping:
-
-+ `PrivateKey` goes into the server config (`realitySettings.privateKey`) .
-+ `Password` is actually your Public Key. This goes into the client config as `PublicKey` .
-+ `Hash32` is ignored (it is just for verification).
-
----
-
-## 6.3 Prepare UUID and shortId
-
-VLESS requires a UUID for client identity, and REALITY requires a `shortId`.
-
-+ generate a UUID :
-  ``` shell
-  /usr/local/bin/xray uuid
-  ```
-  (Save this for both server and client configs).
-+ generate a `shortId` (an 8-16 character hex string) :
-  ``` shell
-  openssl rand -hex 8
-  ```
-  (Example output: 2113SHORTID046. Save this for both server and client configs).
-
----
-
-## 6.4 The Minimal Inbound Configuration
-
-We will completely replace the default `/usr/local/etc/xray/config.json` with a clean configuration .
-
-Note: At this stage, `dest` points to `www.curvature.blog:443` because Nginx is still occupying port 443. We will change this later when we implement port-sharing .
-
-+ edit the config:
-  ``` shell
-  sudo vim /usr/local/etc/xray/config.json
-  ```
-+ insert the following JSON, replacing the dummy values with your generated `UUID`, `PrivateKey`, and `shortId` :
-  ``` JSON
-  {
-    "log": {
-      "loglevel": "info",
-      "access": "/var/log/xray/access.log",
-      "error": "/var/log/xray/error.log"
-    },
-    "inbounds": [
-      {
-        "tag": "vless-reality-vision",
-        "listen": "0.0.0.0",
-        "port": 4433,
-        "protocol": "vless",
-        "settings": {
-          "clients": [
-            {
-              "id": "YOUR-UUID-HERE",
-              "flow": "xtls-rprx-vision"
-            }
-          ],
-          "decryption": "none"
-        },
-        "streamSettings": {
-          "network": "tcp",
-          "security": "reality",
-          "realitySettings": {
-            "show": false,
-            "dest": "www.curvature.blog:443",
-            "xver": 0,
-            "serverNames": [
-              "www.curvature.blog"
-            ],
-            "privateKey": "YOUR-REALITY-PRIVATE-KEY-HERE",
-            "shortIds": [
-              "YOUR-SHORT-ID-HERE"
-            ]
+```json
+{
+  "log": {
+    "access": "none",
+    "logLevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "vless-reality-vision",
+      "port": 4433,
+      "protocol": "vless",
+      "settings": {
+        "users": [
+          {
+            "id": "YOUR_VLESS_UUID",
+            "flow": "xtls-rprx-vision"
           }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "method": "raw",
+        "security": "reality",
+        "realitySettings": {
+          "target": "YOUR_TLS_ORIGIN_ADDRESS:443",
+          "serverNames": ["YOUR_TLS_SERVER_NAME"],
+          "privateKey": "YOUR_REALITY_PRIVATE_KEY",
+          "shortIds": ["YOUR_REALITY_SHORT_ID"]
         }
       }
-    ],
-    "outbounds": [
-      {
-        "tag": "direct",
-        "protocol": "freedom",
-        "settings": {}
-      },
-      {
-        "tag": "blocked",
-        "protocol": "blackhole",
-        "settings": {}
-      }
-    ]
-  }
-  ```
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom"
+    }
+  ]
+}
+```
 
----
+Validate and restart with the commands in [Chapter 5](./05_xray.md). Then check that the expected process is listening:
 
-## 6.5 Restart and confirm listening
+```bash
+sudo ss -ltnp 'sport = :4433'
+```
 
-After editing the configuration, apply it and verify.
+## 6.3 Match the client settings
 
-+ restart service:
-  ``` shell
-  sudo systemctl restart xray
-  sudo systemctl status xray
-  ```
-+ confirm it is listening on port `4433` :
-  ``` shell
-  sudo ss -tulpn | grep xray
-  ```
+In your client, create one VLESS profile and set these fields. On Android, v2rayNG calls RAW transport **TCP** in some versions.
 
----
+| Field | Value |
+| --- | --- |
+| Server address and port | `YOUR_SERVER_ADDRESS` and `4433` |
+| UUID and VLESS encryption | The server entry's UUID and `none` |
+| Flow and transport | `xtls-rprx-vision` and RAW/TCP |
+| Transport security | REALITY |
+| Server name | The exact entry under the server's `serverNames` |
+| Public key or Password | The client value from the same X25519 key pair |
+| Short ID | The matching server short ID |
 
-## 6.6 Client setup (Android V2rayNG)
+If your client asks for a TLS fingerprint field, use its documented REALITY default. Connect and load a known HTTPS page through the profile. If the TCP connection fails, check the listener and both firewall layers. If TCP connects but the profile fails, compare the UUID, flow, transport, server name, key pair, and short ID. Check the journal on the server as described in Chapter 5.
 
-On Android, create a new profile with the following parameters :
-
-Basics: 
-+ Type/Protocol: `VLESS`
-+ Address/Host: `www.curvature.blog`
-+ Port: `4433`
-+ UUID: (must match server)
-+ Encryption: none
-+ Network/Transport: `tcp`
-+ Flow: `xtls-rprx-vision`
-
-Security / REALITY section:
-+ Security: `reality`
-+ SNI / ServerName: `www.curvature.blog`
-+ PublicKey: (Use the Password output from xray x25519)
-+ ShortId: (must match server)
-+ Fingerprint: `chrome` (or another common browser)
-+ AllowInsecure: `false` or `off`
-+ SpiderX: (leave empty or `/`)
-+ Mux: `off` (keep off for simpler debugging)
-
----
-
-# 6.7 How we verified it works
-
-Server side :
-
-+ watch access log:
-  ``` shell
-  sudo tail -f /var/log/xray/access.log
-  ```
-
-Client side :
-+ With V2rayNG turned ON (VPN key icon visible), visit an IP-check website (like `https://ifconfig.me`). It should show your VPS public IP, not your home/cellular IP.
-+ As you browse, new lines should appear in the server's `access.log`.
-
----
-
-## 6.8 Common problems we encountered (and fix)
-
-+ Problem: V2rayNG shows error `io: read/write on closed pipe`, and browser shows "DNS problem" .
-+ Accompanying Server Error: `/var/log/xray/error.log` shows `REALITY: processed invalid connection ... authentication failed or validation criteria not met` .
-  - Cause: The client reached the server on 4433, but the REALITY handshake failed due to a parameter mismatch .
-  - Fix: Strictly double-check that the `UUID`, `shortId`, and `serverName` match exactly. Ensure you put the `PrivateKey` on the server and the `Password` (PublicKey) on the client .
-+ Problem: Server `access.log` shows nothing .
-  - Cause: Client never reached server (port blocked, DNS wrong, service not listening) or handshake failed instantly.
-  - Fix: Confirm listening with `ss -tuln`, check UFW firewall rules, and monitor `/var/log/xray/error.log` .
-
----
-
-## 6.9 Quick checklist for this stage
-
-After finishing this section, you should have:
-
-+ Xray inbound running actively on dedicated port `4433`.
-+ A syntactically correct `config.json` with REALITY parameters filled out.
-+ Android V2rayNG configured and connecting successfully.
-+ Server `access.log` showing accepted connections.
-+ Browsing through the VPN works and successfully masks your local IP.
+Once the test succeeds, use [Chapter 9](./09_fallbacks.md) for the blog origin that shares TCP `443`, or [Chapter 12](./12_scaling.md) for a separate proxy-only node. Close the test firewall rule when you retire the `4433` listener.

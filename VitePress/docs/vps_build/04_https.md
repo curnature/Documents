@@ -1,112 +1,88 @@
-## nginx modern TLS settings (TLS 1.3 / HTTP2 / X25519)
+# 4. nginx modern TLS settings (TLS 1.3 / HTTP2 / X25519)
 
-In this section, we switch nginx from HTTP to HTTPS using the certs from section 3.  
-
-Goal: `https://www.curvature.blog` works, and we confirm TLS 1.3 + HTTP/2 + X25519 are enabled.
-
----
+Add HTTPS to the HTTP site from [Chapter 2](./02_nginx.md), using the certificate installed in [Chapter 3](./03_cert.md#_3-6-install-cert-key-and-setup-auto-renew). This example serves `www.curvature.blog`.
 
 ## 4.1 Prepare cert paths
 
-Before editing the nginx config, confirm your certs are sitting securely in the directory we created.
-
-+ verify the files exist and have the correct permissions:
-  ``` shell
-  sudo ls -l /etc/nginx/cert/
-  ```
-+ you should see:
-  - `/etc/nginx/cert/www.curvature.blog.key` (owned by root or vpsadmin, locked down)
-  - `/etc/nginx/cert/www.curvature.blog.fullchain.cer`
-
----
+Use the installed key and chain paths from Chapter 3 in your nginx configuration. Before reloading, check the certificate's dates and hostname and confirm the key has mode `600`. [Check the installed certificate](./03_cert.md#_3-6-install-cert-key-and-setup-auto-renew) · [Check file permissions](./03_cert.md#_3-8-restrict-permissions-again-crucial-for-security)
 
 ## 4.2 The Complete HTTPS Server Block
 
-Instead of piecing together the settings one by one, we will replace your existing HTTP server block in `/etc/nginx/nginx.conf` (inside the `http { ... }` block) with two new blocks: one to redirect HTTP to HTTPS, and one to serve the modern HTTPS site.
-+ edit nginx main config:
-  ``` shell
-  sudo vim /etc/nginx/nginx.conf
-  ```
-+ replace your port 80 server block with the following :
-  ``` nginx
-  server {
-    listen 80;
-    listen [::]:80;
-    server_name www.curvature.blog;
-    return 301 https://$host$request_uri;
-  }
+Replace the HTTP-only `server` block in `/etc/nginx/sites-available/primary-blog` with the two blocks below. If your site is already defined elsewhere, edit that file instead. Keep the HTTP challenge location when this host uses [HTTP-01 renewals](./03_cert.md#_3-3-prepare-webroot-permissions-crucial-step). The redirect belongs inside `location /` so nginx can serve HTTP-01 files directly over port 80. A site using DNS-01 can use the redirect without that challenge location.
 
-  server {
+```nginx
+server {
+    listen 80;
+    server_name www.curvature.blog;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/lib/acme-http;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
     listen 443 ssl http2;
-    listen [::1]:443 ssl http2;
     server_name www.curvature.blog;
     root /var/www/html;
-    index index.nginx-debian.html index.html;
+    index index.html;
 
     ssl_certificate /etc/nginx/cert/www.curvature.blog.fullchain.cer;
     ssl_certificate_key /etc/nginx/cert/www.curvature.blog.key;
-
     ssl_protocols TLSv1.3;
-    ssl_prefer_server_ciphers off;
-    ssl_ecdh_curve X25519:secp256r1;
-
-    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
 
     location / {
         try_files $uri $uri/ =404;
     }
-  }
-  ```
-Note: This block explicitly forces TLS 1.3, enables HTTP/2 on the listen line, and prioritizes the X25519 elliptic curve.
+}
+```
 
----
+- Run `sudo nginx -v` to check the version. On nginx 1.25.1 and newer, use `listen 443 ssl;` followed by a separate `http2 on;` directive. The older listen syntax in the example works on Debian's nginx 1.22 series. [nginx HTTP/2 reference](https://nginx.org/en/docs/http/ngx_http_v2_module.html)
+- If DNS advertises IPv6, add the matching `listen [::]:80;` and `listen [::]:443 ssl http2;` lines, or `listen [::]:443 ssl;` with `http2 on;` on newer nginx. Ensure both firewalls allow the intended public traffic. [Firewall checklist](./index.md#_0-5-firewall-provider-rule-check)
+- If multiple TLS sites share the same listener, check the default server's `ssl_protocols` because its protocol setting is used during the handshake. OpenSSL can negotiate supported key-exchange groups such as X25519 using the defaults. [nginx TLS directives](https://nginx.org/en/docs/http/ngx_http_ssl_module.html)
 
-# 4.3 Common problem we encountered: `no cipher match`
+If the site's active HTTP-01 setup still uses a different challenge root, keep that path in the HTTP block. Add the extensionless fallback to `location /` when the site hosts [VitePress clean URLs](./11_vitepress_deploy.md#_11-7-fix-nginx-404-errors-for-clean-urls).
 
-When initially setting this up, we hit a fatal error during the config test.
-+ Error output:
-  ``` shell
-  SSL_CTX_set_cipher_list(...) failed (SSL error:0A0000B9:SSL routines::no cipher match)
-  ```
-+ Cause:
-  We tried to manually specify modern TLS 1.3 cipher suite names (like `TLS_AES_256_GCM_SHA384`) inside the `ssl_ciphers` directive . The `ssl_ciphers` directive is only meant for `TLS 1.2` and below. Because we forced `TLSv1.3`, OpenSSL couldn't find a matching cipher it understood from that specific list .
-+ Fix:
-  We completely removed (or commented out) the `ssl_ciphers` line. Nginx and OpenSSL will automatically use the optimal default ciphers for `TLS 1.3`.
+## 4.3 Common problem we encountered: `no cipher match`
 
----
+This error can occur if a TLS 1.3 suite such as `TLS_AES_256_GCM_SHA384` is put in `ssl_ciphers`, which selects the suites for older TLS protocol versions. The example uses nginx and OpenSSL's built-in TLS 1.3 settings. If a previous configuration added an incompatible `ssl_ciphers` line, remove it from the affected block and rerun the syntax test. [nginx OpenSSL configuration directives](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_ciphers)
 
-# 4.4 Test nginx config and reload
+## 4.4 Test nginx config and reload
 
-Always test before restarting the service.
-+ test syntax:
-  ``` shell
-  sudo nginx -t
-  ```
-+ if it says `syntax is ok` and `test is successful`, safely reload:
-  ``` shell
-  sudo systemctl reload nginx
-  ```
+Run these on the VPS. Reload proceeds only if the syntax check passes.
 
----
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
 
-# 4.5 Verify TLS 1.3 + HTTP/2 in practice
+For a public HTTPS origin, allow TCP 443 in the provider and Debian firewalls. Keep TCP 80 if you use the HTTP redirect or HTTP-01. Check from your computer before closing the session. [Host firewall setup](./16_audit_and_harden.md#_16-3-add-a-host-firewall-with-timed-rollback)
 
-We need to confirm the server is actually using the modern protocols we specified. We use `curl` in verbose mode as an "x-ray view" of the connection.
-+ from your local machine (or the server), run:
-  ``` shell
-  curl -v https://www.curvature.blog
-  ```
-+ look for these specific lines in the output to confirm success :
-  - `* SSL connection using TLSv1.3`
-  - `* ALPN, server accepted to use h2` (This confirms HTTP/2 is active)
+## 4.5 Verify TLS 1.3 + HTTP/2 in practice
 
----
+From your computer, check the redirect, the certificate, and the negotiated protocol. In Windows PowerShell, use `curl.exe` in place of `curl`.
+
+```bash
+curl -I http://www.curvature.blog/
+curl --tlsv1.3 --tls-max 1.3 -vI https://www.curvature.blog/
+```
+
+Expect the HTTP request to return a `301` to the HTTPS URL. The second request should validate the certificate, negotiate TLS 1.3, and return `200`. A curl build with `HTTP2` in its feature list should report `HTTP/2` and ALPN `h2`. On a site behind Cloudflare, public requests test the Cloudflare edge. To check the origin directly, use [the direct HTTPS test in Chapter 14](./14_second_vitepress_origin.md#_14-4-enable-https-and-verify-it-directly). [curl reference](https://curl.se/docs/manpage.html)
+
+To check X25519 explicitly, use OpenSSL 3 from a machine that can reach the origin. Enter the origin's IPv4 address or its direct DNS hostname. `-servername` supplies the TLS server name, `-verify_hostname` checks that name against the certificate, and `-verify_return_error` makes verification errors fail the handshake.
+
+```bash
+read -r -p 'Origin IPv4 address or direct hostname: ' origin
+openssl s_client -brief -tls1_3 -groups X25519 -connect "$origin:443" \
+  -servername www.curvature.blog -verify_hostname www.curvature.blog \
+  -verify_return_error </dev/null
+```
+
+Expect `Protocol version: TLSv1.3`, `Verification: OK`, and an X25519 temporary key in the output. [OpenSSL s_client reference](https://docs.openssl.org/3.0/man1/openssl-s_client/)
 
 ## 4.6 Quick checklist for this stage
 
-After finishing this section, you should have:
-+ A global redirect from HTTP to HTTPS.
-+ `https://www.curvature.blog` loading securely in your browser with a lock icon.
-+ Nginx actively serving traffic using TLS 1.3 and HTTP/2.
-+ A clean `sudo nginx -t` output.
-+ A secure foundational web server ready to act as a decoy for Xray.
+Confirm HTTPS loads with a trusted certificate, HTTP redirects for normal requests, and the HTTP challenge URL is still reachable if you use it for renewal.

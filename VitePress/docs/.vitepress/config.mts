@@ -50,22 +50,26 @@ export default defineConfig({
       },
       
       {
-        text: 'Build an VPS server', 
+        text: 'Build a VPS server',
         link: '/vps_build/',
         collapsed: true,
         items: [
-          {text: '1. Setup new users', link: '/vps_build/01_users'},
+          {text: '1. Set up an admin account', link: '/vps_build/01_users'},
           {text: '2. Nginx 101', link: '/vps_build/02_nginx'},
           {text: '3. Get a certificate', link: '/vps_build/03_cert'},
           {text: '4. From HTTP to HTTPS', link: '/vps_build/04_https'},
-          {text: '5. Xray 101', link: '/vps_build/05_xray'},
-          {text: '6. More on Xray - Reality', link: '/vps_build/06_reality'},
-          {text: '7. Check BBR', link: '/vps_build/07_bbr'},
-          {text: '8. More on Xray - Routing', link: '/vps_build/08_routing'},
-          {text: '9. More on Xray - Fallbacks', link: '/vps_build/09_fallbacks'},
-          {text: '10. Poor mans snapshots', link: '/vps_build/10_snapshot'},
-          {text: '11. Deploy VitePress websites on VPS', link: '/vps_build/11_vitepress_deploy'},
-          {text: '12. Scaling with Multiple Nodes (Pure Xray)', link: '/vps_build/12_scaling'}
+          {text: '5. Install Xray and check the service', link: '/vps_build/05_xray'},
+          {text: '6. Test a VLESS service with REALITY and Vision', link: '/vps_build/06_reality'},
+          {text: '7. Enable and verify TCP BBR', link: '/vps_build/07_bbr'},
+          {text: '8. Configure Xray routing and DNS', link: '/vps_build/08_routing'},
+          {text: '9. Share HTTPS port 443 with nginx', link: '/vps_build/09_fallbacks'},
+          {text: '10. Back up and restore VPS configuration', link: '/vps_build/10_snapshot'},
+          {text: '11. Deploy VitePress with GitHub Actions', link: '/vps_build/11_vitepress_deploy'},
+          {text: '12. Run Xray on multiple VPSs', link: '/vps_build/12_scaling'},
+          {text: '13. Set up SSH key login', link: '/vps_build/13_ssh_key_login'},
+          {text: '14. Add a new server as a second VitePress origin', link: '/vps_build/14_second_vitepress_origin'},
+          {text: '15. Move DNS and certificate renewal to Cloudflare', link: '/vps_build/15_cloudflare_dns_renewal'},
+          {text: '16. Audit and harden your VPS', link: '/vps_build/16_audit_and_harden'}
         ]
       }
     ],

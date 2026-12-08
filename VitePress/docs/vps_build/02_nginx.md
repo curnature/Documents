@@ -1,168 +1,86 @@
-## nginx: HTTP site first, then HTTPS
+# 2. nginx: HTTP site first, then HTTPS
 
-In this section, we install nginx, make sure a simple HTTP site works, and then upgrade it to HTTPS with TLS certs.  
-
-Goal: at the end, visiting `http://www.curvature.blog` works, and later `https://www.curvature.blog` works.
-
----
+Set up a simple site on the primary Debian VPS first. The examples use `www.curvature.blog` and `/var/www/html`. For another domain, use your own hostname and point it at the VPS. [nginx beginner's guide](https://nginx.org/en/docs/beginners_guide.html)
 
 ## 2.1 Install nginx and verify default page
 
-+ login as `vpsadmin` and install nginx
-  ``` shell
-  sudo apt update
-  sudo apt install nginx
-  ```
+Log in to the VPS as the administrator from [Chapter 1](./01_users.md#_1-1-create-a-non-root-user). Install nginx and check it from the VPS itself.
 
-+ check nginx status
-  ``` shell
-  sudo systemctl status nginx
-  ```
+```bash
+sudo apt update
+sudo apt install nginx curl
+systemctl is-active nginx
+curl -fsS http://127.0.0.1/
+```
 
-+ verify on browser
-  + visit your server IP in a browser
-  + you should see nginx default page
-
----
+Expect `active` and a page containing `Welcome to nginx!` on a fresh install. Allow inbound HTTP on TCP port 80 in the provider firewall and on Debian if either firewall applies. Confirm that the welcome page also loads from your computer using the VPS's public address. [Firewall checklist](./index.md#_0-5-firewall-provider-rule-check)
 
 ## 2.2 Basic website file layout
 
-For a simple site, we use the default web root:
+In nginx, `root` names the directory holding the site's files. `index` tells nginx what file to serve for a directory request such as `/`. The Debian package creates a welcome page named `index.nginx-debian.html` in `/var/www/html`. For this site, put your own page in `index.html`.
 
-+ default web root is `/var/www/html`
-+ default index page (Debian) is `index.nginx-debian.html`
+On a fresh VPS, create a test page with:
 
-+ edit the index page to confirm you are serving your own content
-  ``` shell
-  sudo vim /var/www/html/index.nginx-debian.html
-  ```
+```bash
+printf '%s\n' '<!doctype html><title>Origin test</title><h1>Primary origin ready</h1>' \
+  | sudo tee /var/www/html/index.html >/dev/null
+```
 
----
+If that file already holds your site, keep it and use its existing content for the checks below. [Debian nginx package setup](https://browse.dgit.debian.org/nginx.git/tree/debian/nginx-common.postinst)
 
 ## 2.3 Add a server block for your domain
 
-We want nginx to respond correctly when browser uses your domain name (not just IP).
+Open `sudo nano /etc/nginx/sites-available/primary-blog`. On Debian, nginx includes files from `sites-enabled` in its existing `http` configuration. Enter the `server` block directly in the site file.
 
-There are multiple valid ways. In our notes, we directly added a server block (later we can move it into `sites-available`).
+```nginx
+server {
+    listen 80;
+    server_name www.curvature.blog;
+    root /var/www/html;
+    index index.html;
 
-+ edit nginx main config (one working approach)
-  ``` shell
-  sudo vim /etc/nginx/nginx.conf
-  ```
-
-+ add a simple server block
-  ```nginx
-  http {
-    ...
-    server {
-      listen 80;
-      server_name www.curvature.blog;
-      root /var/www/html;
-      index index.nginx-debian.html;
+    location / {
+        try_files $uri $uri/ =404;
     }
-  ...
-  }
-  ```
+}
+```
 
-+ test nginx config
-  ``` shell
-  sudo nginx -t
-  ```
+Enable the site, then test and reload. On a fresh VPS, the conditional below disables the welcome-site symlink if the package enabled it.
 
-+ reload nginx
-  ``` shell
-  sudo systemctl reload nginx
-  ```
+```bash
+sudo ln -s /etc/nginx/sites-available/primary-blog /etc/nginx/sites-enabled/primary-blog
+if [ -L /etc/nginx/sites-enabled/default ]; then
+  sudo unlink /etc/nginx/sites-enabled/default
+fi
+sudo nginx -t && sudo systemctl reload nginx
+```
 
----
+For a site already configured in `/etc/nginx/nginx.conf` or another active file, edit the existing `server` block. Use `sudo nginx -T` to find which file defines it. [nginx configuration structure](https://nginx.org/en/docs/beginners_guide.html#conf_structure)
 
 ## 2.4 Verify domain works (common pitfall)
 
-At this stage:
+From the VPS, check that the correct site responds when you supply the hostname.
 
-+ visiting `http://YOUR_SERVER_IP` should work
-+ visiting `http://www.curvature.blog` should also work
+```bash
+curl --noproxy '*' -fsS -H 'Host: www.curvature.blog' http://127.0.0.1/
+```
 
-If IP works but domain does not:
-
-+ check DNS A record points to the correct VPS IP
-    ``` bash
-    ping -c 3 www.curvature.blog
-    # The output IP should exactly match your VPS IP. If not, DNS hasn't propagated or is set incorrectly.
-    ```
-+ check nginx `server_name` matches exactly (`www.curvature.blog`)
-    ``` bash
-    sudo nginx -T | grep server_name
-    # Ensure there are no typos in the domain name in your config.
-    ```
-+ check port 80 is open (firewall / provider rules)
-    ``` bash
-    sudo ss -tuln | grep :80  # Checks if nginx is actively listening on port 80
-    sudo ufw status | grep 80 # Checks if your firewall allows traffic on port 80
-    ```
-+ check nginx is actually loading the config you edited
-    ``` bash
-    sudo nginx -t
-    # If you want to see the entire configuration tree Nginx is currently using:
-    sudo nginx -T
-    ```
-
----
+Expect the test page or your existing site's content. In your authoritative DNS, set the `www` A record to the primary VPS's public IPv4 address. If you also publish an AAAA record, add `listen [::]:80;` to the server block, allow IPv6 HTTP traffic in both firewalls, and test again after reloading. After the DNS change, open `http://www.curvature.blog/` from your computer.
 
 ## 2.5 Common problems we encountered (and fix)
 
-+ problem: `nginx -t` fails / nginx cannot reload
-  + common cause: syntax errors in config
-  + one specific mistake we made: wrote `server()` instead of `server{}`
-  + fix:
-    + correct the block syntax (`server { ... }`)
-    + re-run `nginx -t` until it is successful
-    + then reload nginx
-
-+ problem: IP works but domain shows `refused to connect` or `connection reset`
-  + common causes:
-    + DNS not propagated / wrong record
-    + firewall / provider blocks port 80
-    + **Browser caching / HSTS:** If your browser previously visited this domain via HTTPS, it will force a connection to port 443. Since Nginx is currently only on port 80, it refuses the connection.
-  + fix:
-    + confirm DNS points to VPS IP
-    + test using `curl -v http://www.curvature.blog` on the server to bypass browser caching.
-    + test the domain in a fresh "Incognito/Private" browsing window.
-
----
+- **The hostname shows the wrong page.** Check `server_name`, the active config in `sudo nginx -T`, and which `root` and `index` that block specifies.
+- **The VPS responds locally but your computer times out.** Check the DNS address and whether both firewalls allow the public HTTP listener. Run `sudo ss -lntp 'sport = :80'` on Debian to check the listener.
+- **The page returns `403`.** Check read access to the file and traverse permission on every parent directory. The Debian nginx worker normally runs as `www-data`.
 
 ## 2.6 Upgrade to HTTPS (high-level plan)
 
-Once HTTP works, we add HTTPS:
-
-+ obtain TLS certificate (we used `acme.sh` + webroot mode)
-+ install cert/key to a stable location (e.g. `/etc/nginx/cert/`)
-+ add an HTTPS server block listening on 443
-+ redirect HTTP (80) to HTTPS (443)
-+ reload nginx and verify with browser / curl
-
-(Details of cert issuance are recorded in the `acme.sh` section.)
-
----
+Once the hostname serves the right page, [issue the certificate in Chapter 3](./03_cert.md#_3-4-issue-certificate-using-webroot-mode). Use its HTTP challenge location in the port-80 block if you are renewing through HTTP-01.
 
 ## 2.7 HTTPS server block skeleton (for later)
 
-After you have cert files ready, nginx HTTPS block typically includes:
-
-+ `listen 443 ssl http2;`
-+ `ssl_certificate` and `ssl_certificate_key`
-+ TLS 1.3 enabled
-+ X25519 curve preferred
-+ optional HSTS header
-
----
+Use [Chapter 4's HTTPS server blocks](./04_https.md#_4-2-the-complete-https-server-block) after the certificate is installed. That chapter handles the redirect and the TLS and HTTP/2 listeners.
 
 ## 2.8 Quick checklist for this stage
 
-After this section, you should have:
-
-+ nginx installed and running
-+ a working HTTP page under `/var/www/html`
-+ `http://www.curvature.blog` works
-+ nginx config passes `nginx -t`
-+ ready to proceed to certificate + HTTPS setup
+You should be able to request your page by hostname both locally and from your computer. Confirm `nginx -t` succeeds and that you know which site file and document root are active before moving on to HTTPS.

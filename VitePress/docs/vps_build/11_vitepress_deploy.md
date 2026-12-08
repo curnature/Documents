@@ -1,167 +1,67 @@
-## Automating VitePress via GitHub Actions
+# 11. Automating VitePress via GitHub Actions
 
-In this section, we replace the default Nginx page with a VitePress documentation site. We automate the deployment so that pushing to the GitHub repository automatically builds the site and sends it to the VPS.
-
-Goal: When a normal browser visits `https://www.curvature.blog`, it displays the VitePress site seamlessly served by Nginx on localhost, fully automated via GitHub Actions.
-
----
+Build the VitePress site from the repository and publish the generated files to the primary nginx origin for `www.curvature.blog`. The current `.github/workflows/deploy.yml` builds the site once and gives each origin job the same artifact. For one origin, use the primary job and its [restricted deployment setup](./14_second_vitepress_origin.md#_14-5-restrict-the-deployment-account-and-pin-the-host-key).
 
 ## 11.1 Update VitePress config for root hosting
 
-Previously, the site was hosted on GitHub Pages, which required a subfolder path. Since we are moving it to the root of our own domain, we must remove that path.
-+ Edit `config.mts` in the repository.
-+ Change or remove the `base` property so it points to the root:
-  ``` TypeScript
-  export default defineConfig({
-  base: '/', 
-  title: 'Documents',
-  // ...
-  })
-  ```
-
----
+For a site served at the root of its domain, set `base: '/'` in `VitePress/docs/.vitepress/config.mts` or keep the default root base. A project site served from a URL subdirectory requires the matching base path. In this repository the base is explicitly `/`. [VitePress base setting](https://vitepress.dev/reference/site-config#base)
 
 ## 11.2 Generate a dedicated deployment SSH key
 
-GitHub Actions needs a secure way to log into the VPS without a password. We generate a dedicated SSH key pair for this.
-+ Run the keygen command (do not enter a passphrase, just press Enter twice):
-  ``` shell
-  ssh-keygen -t ed25519 -C "github-actions-deploy" -f deploy_key
-  ```
-+ This creates two files:
-  - `deploy_key` (Private Key - goes to GitHub)
-  - `deploy_key.pub` (Public Key - goes to the VPS)
-
----
+Use the [Windows or Linux key instructions in Chapter 13](./13_ssh_key_login.md#_13-2-make-an-ssh-key-in-windows-linux-and-install-its-public-half) to generate a separate Ed25519 pair for the runner. Choose its own filename outside the repository. Press Enter at both passphrase prompts for this dedicated automation key so the runner can load it unattended. The `.pub` file goes to the deployment account on the VPS. The private key goes in its GitHub secret.
 
 ## 11.3 Add the Public Key to the VPS (and fix E212 error)
 
-We need to authorize the new key on the VPS for the `vpsadmin` user.
-+ Problem: When trying to edit `~/.ssh/authorized_keys`, Vim threw an error: `E212: Can't open file for writing`.
-  - Cause: The `vpsadmin` user was newly created, so the hidden `.ssh` directory did not exist yet. Vim cannot create directories automatically.
-  - Fix: Exit Vim (`:q!`), create the directory manually, and lock down the permissions:
-    ``` shell
-    mkdir -p ~/.ssh
-    chmod 700 ~/.ssh
-    ```
-+ Now, open the file:
-  ``` shell
-  vim ~/.ssh/authorized_keys
-  ```
-+ Paste the contents of `deploy_key.pub` on a new line, save, and exit.
-+ Secure the file permissions:
-  ``` shell
-  chmod 600 ~/.ssh/authorized_keys
-  ```
-+ Finally, ensure `vpsadmin` actually owns the Nginx web directory so GitHub can write to it:
-  ``` shell
-  sudo chown -R vpsadmin:vpsadmin /var/www/html
-  ```
+Use [Chapter 14's `blogdeploy` setup](./14_second_vitepress_origin.md#_14-5-restrict-the-deployment-account-and-pin-the-host-key) to install the public key with an `rrsync` restriction to the blog's deployment directory and record the server's SSH host key.
 
----
+If Vim reports `E212: Can't open file for writing`, check that the deployment account's `.ssh` directory exists and its ownership and mode are correct. [SSH file ownership and permissions](./13_ssh_key_login.md#install-the-public-key-on-the-vps)
 
 ## 11.4 Configure GitHub Secrets securely
 
-To let the GitHub Action log in, we must pass it the server details and the private key.
-+ Problem: We initially tried pasting all the variables into a single GitHub Secret box.
-  - Cause: GitHub Actions requires explicit, separate variables to read them correctly in the YAML file.
-  - Fix: In the GitHub repository (Settings > Secrets and variables > Actions), create four distinct secrets:
-    + `SERVER_IP`: `YOUR_VPS_IP`
-    + `SERVER_PORT`: `3145`
-    + `SERVER_USER`: `vpsadmin`
-    + `DEPLOY_KEY`: (The entire contents of `deploy_key`, including the `BEGIN` and `END` lines)
+In the repository on GitHub, open **Settings → Secrets and variables → Actions → Secrets → New repository secret**. In `.github/workflows/deploy.yml`, find the four `secrets.…` references for the origin job you are setting up. Save one secret under each exact name.
 
----
+| Input | Value |
+| --- | --- |
+| Host | The origin's direct SSH IP address or hostname |
+| Port | The origin's SSH port |
+| Deploy key | The complete private automation key, including both OpenSSH markers and the original line breaks |
+| Host key | The `ssh-ed25519` type and base64 public host key obtained from the trusted VPS console or an already verified SSH session |
+
+The job connects as `blogdeploy` and verifies the server's host key before uploading. [GitHub Actions secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
 
 ## 11.5 The GitHub Actions Workflow
 
-We replaced the GitHub Pages deployment step with an `rsync` SSH deployment step.
-+ Create or update `.github/workflows/deploy.yml`:
-  ``` YAML
-  name: Deploy VitePress to VPS
+From a terminal at the repository root, build locally before publishing. Use the Node version selected in `.github/workflows/deploy.yml`.
 
-  on:
-    push:
-      branches: [main]
-    workflow_dispatch:
+```bash
+cd VitePress
+npm ci
+npm run docs:build
+test -s docs/.vitepress/dist/index.html
+```
 
-  jobs:
-    build-and-deploy:
-      runs-on: ubuntu-latest
-      timeout-minutes: 15
-      steps:
-        - name: Checkout
-          uses: actions/checkout@v4
+The build emits the files under `VitePress/docs/.vitepress/dist/`. The workflow's `build` job uploads that directory as the `vitepress-site` artifact. The primary deployment job waits for `build`, downloads the artifact, and copies its contents over the pinned SSH connection into the directory allowed by `rrsync`. [GitHub workflow artifacts](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts)
 
-        - name: Setup Node
-          uses: actions/setup-node@v4
-          with:
-            node-version: 20
-            cache: npm
-            cache-dependency-path: VitePress/package-lock.json
+In GitHub, open **Actions → Deploy VitePress to VPS → Run workflow** and choose the input corresponding to the primary. Open the run to check the build and primary deploy results. Pushes to `main` also trigger primary deployment. For a standby and a test of the shared artifact on both origins, follow [Chapter 14](./14_second_vitepress_origin.md#_14-6-publish-the-same-build-to-both-origins).
 
-        - name: Install dependencies
-          working-directory: VitePress
-          run: npm ci
+## 11.6 Fix Nginx displaying the wrong page
 
-        - name: Build site
-          working-directory: VitePress
-          run: npm run docs:build
-
-        - name: Deploy to VPS via rsync
-          uses: easingthemes/ssh-deploy@main
-          env:
-            SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_KEY }}
-            REMOTE_HOST: ${{ secrets.SERVER_IP }}
-            REMOTE_USER: ${{ secrets.SERVER_USER }}
-            REMOTE_PORT: ${{ secrets.SERVER_PORT }}
-            SOURCE: "VitePress/docs/.vitepress/dist/"
-            TARGET: "/var/www/html/"
-  ```
-(Important: The trailing slash on the `SOURCE` path ensures we copy the files inside the folder, not the folder itself).
-
----
-
-11.6 Fix Nginx displaying the wrong page
-
-After a successful GitHub Action run, the website still showed the default Nginx welcome page.
-+ Problem: The default page was overriding the VitePress `index.html`.
-  - Cause: Debian's default Nginx installation places a "squatter" file named `index.nginx-debian.html` in the root directory.
-  - Fix: Rename or remove the squatter file so Nginx is forced to load the new VitePress index:
-    ``` shell
-    sudo mv /var/www/html/index.nginx-debian.html /var/www/html/index.nginx-debian.html.bak
-    ```
-
----
+If the Debian welcome page still appears after a successful deploy, check the active `server_name` and `root` with `sudo nginx -T`. Open the site file identified there. Point `root` at the directory that received the build and set `index index.html;` so nginx serves VitePress's homepage. Then [test and reload nginx](./04_https.md#_4-4-test-nginx-config-and-reload).
 
 ## 11.7 Fix Nginx 404 errors for Clean URLs
 
-When clicking internal links (like `/vps_build/01_users`), Nginx returned a `404 Not Found` error.
-+ Cause: VitePress generates clean URLs but actually builds `.html` files. Nginx was looking for a directory named `01_users` instead of `01_users.html`.
-+ Fix: Update the Nginx configuration to silently try `.html` extensions.
-  - Edit the config:
-    ``` shell
-    sudo vim /etc/nginx/nginx.conf
-    ```
-  - In the `server` block listening on `127.0.0.1:8443`, update the `location /` directive to include `$uri.html`:
-    ``` 
-    location / {
-    try_files $uri $uri/ $uri.html =404;
-    }
-    ```
-  - Test and reload:
-    ``` shell
-    sudo nginx -t
-    sudo systemctl reload nginx
-    ```
+A VitePress page such as `/vps_build/01_users` is generated as `vps_build/01_users.html`. To serve extensionless requests, update `location /` of the active VitePress site:
 
----
+```nginx
+location / {
+    try_files $uri $uri/ $uri.html =404;
+}
+```
+
+The lookup keeps directory index routes, tries the generated HTML, and returns `404` for a missing page. When you also want VitePress to generate extensionless links, enable `cleanUrls: true` in its config after the nginx rule is active. [VitePress clean URLs](https://vitepress.dev/reference/site-config#cleanurls)
+
+[Test and reload nginx](./04_https.md#_4-4-test-nginx-config-and-reload), then request a nested page such as `https://www.curvature.blog/vps_build/01_users`. Expect `200` from an existing page and `404` from a missing one.
 
 ## 11.8 Quick checklist for this stage
 
-After finishing this section, you should have:
-+ A VitePress `config.mts` set to the root base `/`.
-+ A dedicated `deploy_key` stored securely in GitHub Secrets.
-+ `vpsadmin` owning the `/var/www/html` directory.
-+ A `.github/workflows/deploy.yml` that successfully uses `rsync` to push the site on every commit.
-+ An Nginx configuration that properly handles `.html` clean URLs.
+Confirm that the build succeeds, the deployment job accepts the pinned host key, and the primary origin serves the correct homepage and a nested page.

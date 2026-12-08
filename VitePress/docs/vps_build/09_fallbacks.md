@@ -1,244 +1,67 @@
-## Port-sharing 443 with nginx "anti-probing" using fallbacks
+# 9. Share HTTPS port 443 with nginx
 
-In this section, we share port `443` between a normal HTTPS website (nginx) and `VLESS + REALITY + VISION` (Xray).
+This layout uses one public TCP listener for a VPS that runs both Xray and the blog. Xray listens on port `443`. Normal browser and Cloudflare HTTPS connections go to nginx, which serves the site on `127.0.0.1:8443`. Authenticated Xray clients use the same public port and their own client profile.
 
-Goal: when a normal browser visits `https://www.curvature.blog`, it shows the real website; when a REALITY client connects, it works as a proxy.
+A restart of the public listener can briefly interrupt access to this origin. On a VPS in the blog's Cloudflare pair, verify the other origin is healthy before taking this one out of rotation. Start with a working HTTPS site and a tested Xray profile on `4433`. [Chapter 4: HTTPS](./04_https.md) · [Chapter 6: Xray client and server setup](./06_reality.md) · [Chapter 15: Cloudflare failover](./15_cloudflare_dns_renewal.md)
 
-This creates an "anti-probing" defense: scanners probing port 443 just see a normal HTTPS site.
+## 9.1 Stage nginx on loopback
 
----
+Keep the current public nginx listener while preparing and testing the loopback listener. Open a direct SSH session, keep provider console access available, and save private copies of the active nginx and Xray configuration files. Identify the processes that currently own the relevant ports.
 
-## 9.1 Final architecture (what we want)
-
-We want the final traffic path to look like this:
-+ Normal browser traffic:
-  - Client -> `443` -> Xray -> fallbacks -> nginx (localhost `8443`) -> website
-+ REALITY proxy traffic:
-  - Client -> `443` -> Xray (REALITY handshake) -> proxy outbound
-
-Therefore:
-+ Xray owns the public port `443`.
-+ nginx no longer listens on public `443`.
-+ nginx listens only on `localhost 127.0.0.1:8443` (and `[::1]:8443`).
-+ Xray forwards normal HTTPS traffic to nginx using its fallbacks mechanism.
-
----
-
-## 9.2 Move nginx HTTPS to localhost:8443
-
-First, we must get Nginx out of Xray's way. We modified the nginx HTTPS server block in `/etc/nginx/nginx.conf`.
-+ change the `listen` lines to restrict Nginx to localhost only :
-  ``` 
-  server {
-    listen 127.0.0.1:8443 ssl http2;
-    listen [::1]:8443 ssl http2;
-    server_name www.curvature.blog;
-
-    # ... (keep all other ssl_certificate and root settings the same)
-  }
-  ```
-Important notes:
-+ nginx still uses the same certificate files.
-+ nginx stays HTTPS-enabled (TLS still terminates at nginx on localhost).
-
-After changes:
-+ test and reload nginx:
-  ``` shell
-  sudo nginx -t
-  sudo systemctl reload nginx
-  ```
-  
----
-
-## 9.3 How to test nginx on localhost correctly
-
-After nginx moves to localhost, testing from the outside with `curl https://www.curvature.blog:8443` will fail with `Connection refused` because port 8443 is blocked from the public. This is expected and secure.
-
-Correct test to run from the server's SSH session :
-``` shell
-curl -vk https://127.0.0.1:8443 -H "Host: www.curvature.blog"
+```bash
+sudo ss -ltnp '( sport = :443 or sport = :4433 or sport = :8443 )'
 ```
 
-If this returns your HTML, the nginx backend is healthy.
+In the existing nginx HTTPS server block for `www.curvature.blog`, add a second listener for loopback. On Debian 12's nginx 1.22, it looks like this when the site uses HTTP/2.
 
----
+```nginx
+listen 127.0.0.1:8443 ssl http2;
+```
 
-## 9.4 Common problem: TLS "broken pipe" after moving to 8443
+Keep the existing server name, certificate, document root, and route settings. Use the HTTP/2 syntax appropriate for your nginx version. Test and reload nginx, then make an HTTPS request on the VPS.
 
-We encountered a specific error when running the local `curl` test:
-+ `curl: (35) Send failure: Broken pipe`
-+ `OpenSSL SSL_connect: Broken pipe in connection to 127.0.0.1:8443`
+```bash
+sudo nginx -t && sudo systemctl reload nginx &&
+  curl --noproxy '*' -fsS --connect-to www.curvature.blog:443:127.0.0.1:8443 \
+    -o /dev/null -w 'HTTP %{http_code}\n' https://www.curvature.blog/
+```
 
-Cause:
-+ The `listen 127.0.0.1:8443` line was missing the `ssl` parameter .
-+ Nginx was treating the port as plain HTTP, but `curl` was speaking HTTPS, causing the handshake to die .
+Expect `200`. Check the homepage and a nested page to confirm nginx is serving VitePress. `--connect-to` changes the network address and port while keeping the original HTTP hostname, TLS server name, and certificate validation. [nginx HTTP/2](https://nginx.org/en/docs/http/ngx_http_v2_module.html) · [curl connection override](https://curl.se/docs/manpage.html#--connect-to)
 
-Fix:
-+ Ensure the listen lines explicitly include `ssl http2`:
-  ``` 
-  listen 127.0.0.1:8443 ssl http2;
-  listen [::1]:8443 ssl http2;
-  ```
+## 9.2 Verify both services through Xray on 4433
 
----
+Keep Xray on `4433` and update only the target of its existing REALITY inbound. Merge these settings into `streamSettings.realitySettings`, keeping your existing client credentials and server names. Use `target` with the current configuration syntax and replace the older `dest` entry if present. `xver: 0` uses a plain connection to nginx without a PROXY protocol header.
 
-## 9.5 The Complete Xray Inbound (Port 443 + Fallbacks)
-
-Now that nginx is no longer using public 443, Xray can take it over. We need to update the inbound port and add the `fallbacks` array so normal HTTPS is forwarded to nginx.
-
-Edit your `/usr/local/etc/xray/config.json` so the `vless-reality-vision` inbound exactly matches our working configuration:
-```JSON
+```json
 {
-  "log": {
-    "loglevel": "info",
-    "access": "/var/log/xray/access.log",
-    "error": "/var/log/xray/error.log"
-  },
-  // DNS Setup
-  "dns": {
-    "servers": [
-      "https+local://1.1.1.1/dns-query", // Prevent ISP 
-      "localhost"
-    ]
-  },
-  // Routing
-  "routing": {
-    "domainStrategy": "IPIfNonMatch",
-    "rules": [
-      
-      {
-        "type": "field",
-        "ip": [
-          "geoip:private" 
-        ],
-        "outboundTag": "block" 
-      },
-      {
-        
-        "type": "field",
-        "ip": ["geoip:cn"],
-        "outboundTag": "block"
-      },
-      
-      {
-        "type": "field",
-        "domain": [
-          "geosite:category-ads-all" 
-        ],
-        "outboundTag": "block"       }
-    ]
-  },
-  "inbounds": [
-    {
-      "tag": "vless-reality-vision",
-      "listen": "0.0.0.0",
-      "port": 443,
-      "protocol": "vless",
-      "settings": {
-        "clients": [
-          {
-            "id": "YOUR-UUID-HERE",
-            "flow": "xtls-rprx-vision"
-          }
-        ],
-        "decryption": "none"
-      },
-      "streamSettings": {
-        "network": "tcp",
-        "security": "reality",
-        "realitySettings": {
-          "show": false,
-          "dest": "127.0.0.1:8443",
-          "xver": 0,
-          "serverNames": [
-            "www.curvature.blog"
-          ],
-          "privateKey": "YOUR-REALITY-PRIVATE-KEY-HERE",
-          "shortIds": [
-            "YOUR-SHORT-ID-HERE"
-          ]
-        }
-      },
-      "fallbacks": [
-	    {
-      		"name": "www.curvature.blog",
-      		"alpn": "h2",
-      		"dest": "127.0.0.1:8443"
-    	},
-    	{
-      		"name": "www.curvature.blog",
-      		"alpn": "http/1.1",
-      		"dest": "127.0.0.1:8443"
-    	},
-    	{
-      		"dest": "127.0.0.1:8443"
-    	}
-      ]
-    }
-  ],
-  "outbounds": [
-    {
-      "tag": "direct",
-      "protocol": "freedom",
-      "settings": {}
-    },
-    {
-      "tag": "block",
-      "protocol": "blackhole",
-      "settings": {},
-      "streamSettings": {}
-    }
-  ]
+  "target": "127.0.0.1:8443",
+  "xver": 0
 }
 ```
-Note: The `fallbacks` array is at the same structural level as `settings` and `streamSettings`, not inside `streamSettings`.
 
----
+Use the local address explicitly. The public blog hostname can resolve to Cloudflare or back to the public listener. Keep the client TLS server name as `www.curvature.blog` and confirm that the nginx certificate is valid for it. [Project X REALITY configuration](https://xtls.github.io/en/config/transports/reality.html#realityobject)
 
-## 9.6 Major problem we hit: "connection reset" and SSH lag
+[Validate and restart Xray](./05_xray.md#_5-3-validate-and-restart). Look for `Configuration OK` and `active`. From Bash on your workstation, test normal HTTPS through Xray on `4433`, using the origin's directly reachable IPv4 address. The source must be allowed by the host and provider firewall rules for that port.
 
-Symptom:
-+ Browser visiting `https://www.curvature.blog` shows `This site can’t be reached / The connection was reset`.
-+ Server SSH became super laggy.
-+ Xray `error.log` showed repeated failures:
-  `REALITY: failed to dial dest: dial tcp PUBLIC_IP:8443: connect: connection refused`.
-
-Cause (Critical Pitfall):
-+ If Xray's fallback `dest` or reality `dest` is written as just `8443`, Xray defaults to the public IP (`PUBLIC_IP:8443`), which is closed .
-+ If written as `www.curvature.blog:8443` or `www.curvature.blog:443`, it resolves to the public IP, causing connection resets or an infinite recursion loop back into Xray itself, which maxes out the CPU and lags SSH .
-
-Fix:
-+ Set `realitySettings.dest` strictly to the string `"127.0.0.1:8443"`.
-+ Set all fallback `dest` fields strictly to the string `"127.0.0.1:8443"`.
-
----
-
-## 9.7 Restart and Client-side changes
-
-After applying the fixes, restart Xray:
-``` shell
-sudo systemctl restart xray
+```bash
+read -r -p 'Origin IPv4 address: ' origin_ip
+curl --noproxy '*' -fsS --connect-to "www.curvature.blog:443:${origin_ip}:4433" \
+  -o /dev/null -w 'HTTP %{http_code}\n' https://www.curvature.blog/
 ```
 
-Before port sharing, the client connected to `4433`. Now, we update the client profile (e.g., V2rayNG):
-+ Port: Change to `443`.
-+ Everything else stays exactly the same (UUID, publicKey, shortId, SNI, flow, fingerprint).
+In Windows PowerShell, start with `$OriginIp = Read-Host 'Origin IPv4 address'`, use `curl.exe` and `-o NUL`, substitute `${OriginIp}` in the address, and put the command on one line. Expect `200` with normal certificate verification. Also reconnect with the existing authenticated Xray client profile on `4433` and load a page. Continue after both tests pass. [Xray configuration test](https://xtls.github.io/en/document/command.html)
 
----
+## 9.3 Move the public listener to Xray
 
-## 9.8 Verification checklist
+1. Confirm the other origin is healthy and take this origin out of Cloudflare rotation if applicable. Verify that Xray's effective service account can bind `443`. The standard installer unit grants `CAP_NET_BIND_SERVICE` to its dedicated user.
+2. Change the Xray inbound port from `4433` to `443` and test the updated config. Keep its target at `127.0.0.1:8443`. Delay the restart until nginx has released the public port.
+3. Remove the public `443` listeners from the nginx site configuration on this origin, keeping the loopback listener. Check other enabled nginx server blocks for public `443` listeners too. Run `sudo nginx -t && sudo systemctl reload nginx`. Confirm with `sudo ss -ltnp 'sport = :443'` that there is no conflicting listener before restarting Xray. A graceful reload allows nginx workers to finish existing connections and a failed reload can leave the previous configuration active.
+4. Restart Xray and check `sudo systemctl is-active xray`. Confirm Xray owns public TCP `443` and nginx still listens on `127.0.0.1:8443`. If a service fails, check `sudo journalctl -u xray -b -n 40 --no-pager` or the nginx journal for the original error. Treat configuration excerpts and log identifiers as private.
+5. Repeat the direct HTTPS test from your workstation, now mapping `www.curvature.blog:443` to the origin's `443`. Check a nested page as well. In a copy of the existing client profile, change the connection port to `443` and verify authenticated browsing. Use the origin's direct address or DNS-only hostname for that profile. [Chapter 12: Node profiles](./12_scaling.md)
+6. Re-enable the origin in Cloudflare after direct tests pass. Wait for the monitor to show **Healthy** before repeating the failover check. Remove any temporary `4433` firewall rule after migrating the client profile.
 
-Server side:
-+ nginx works on localhost backend:
-  `curl -vk https://127.0.0.1:8443 -H "Host: www.curvature.blog"`
-+ Xray listens on 443:
-  `sudo ss -tuln | grep 443` (should show `*:443` and `127.0.0.1:8443`)
+[nginx reload behavior](https://nginx.org/en/docs/control.html#reconfiguration) · [Xray's systemd service](https://github.com/XTLS/Xray-install/blob/main/install-release.sh) · [Chapter 15: Failover checks](./15_cloudflare_dns_renewal.md)
 
-Public side:
-+ A normal browser (no VPN) can open `https://www.curvature.blog` and see the real website.
+## 9.4 Roll back if a service fails
 
-Client side (V2rayNG):
-+ Profile connects to `www.curvature.blog` on port `443`.
-+ Traffic works, and the server's `access.log` shows accepted connections.
-+ IP-check site on your phone shows the VPS IP.
-
+Keep the second blog origin available while you recover this VPS. Stop Xray first so nginx can reclaim `443`. Restore the saved nginx configuration, validate it, reload it, and verify direct blog HTTPS. Restore the saved Xray configuration for `4433`, then test it, start it, and verify the original client profile. Return the origin to public rotation after the blog check passes.

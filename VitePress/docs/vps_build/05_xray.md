@@ -1,139 +1,50 @@
-## Xray install + service basics
+# 5. Install Xray and check the service
 
-In this section, we install Xray on Debian 12, securely configure its runtime user, and confirm the service layout (binary/config/logs/systemd).
+Use a Debian SSH session with sudo access. This chapter installs the systemd service on a new VPS. Use the maintenance procedure in [Chapter 16](./16_audit_and_harden.md) for an existing installation.
 
-Goal: Xray is installed, runs securely as a dedicated system user (not `root` or `nobody`), and we know exactly where its configuration and logs live.
+## 5.1 Install from the official source
 
----
+Install `curl` and `ca-certificates` with APT if needed. Download the [official XTLS installer](https://github.com/XTLS/Xray-install), review the downloaded script, then run it:
 
-## 5.1 Install Xray using the official install script
+```bash
+curl -fL -o xray-install.sh https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh
+```
 
-We use the install script from the official repository to fetch the latest release.
+```bash
+sudo bash xray-install.sh install
+/usr/local/bin/xray version
+```
 
-+ download the installer script:
-  ``` shell
-  wget https://github.com/XTLS/Xray-install/raw/main/install-release.sh
-  ```
+On a default single-file installation, the binary is `/usr/local/bin/xray`, the configuration is `/usr/local/etc/xray/config.json`, and optional routing data is under `/usr/local/share/xray/`. Inspect the unit if your installation uses other locations or a configuration directory.
 
-+ run the installer (requires `sudo`):
-  ``` shell
-  sudo bash install-release.sh
-  ```
+## 5.2 Confirm the service account and configuration permissions
 
-Note: During installation, you might see errors like `rm: cannot remove '/etc/systemd/system/xray.service.d/10-donot_touch_multi_conf.conf': No such file or directory`. This just means the script is trying to clean up old config files that don't exist on your fresh server. It is safe to ignore.
+The current installer creates a dedicated `xray` system account and sets it on the service. Verify the effective unit, including any local drop-ins:
 
----
+```bash
+getent passwd xray
+systemctl show xray -p User -p Group -p ExecStart -p DropInPaths
+```
 
-## 5.2 Confirm installation paths (Important Reference)
+For this single-file setup, give the service read access to its configuration and keep editing privileges with the administrator:
 
-The installation script automatically places Xray into the following default locations. Keep this list handy:
+```bash
+sudo chown root:xray /usr/local/etc/xray /usr/local/etc/xray/config.json
+sudo chmod 0750 /usr/local/etc/xray
+sudo chmod 0640 /usr/local/etc/xray/config.json
+sudo -u xray test -r /usr/local/etc/xray/config.json
+```
 
-+ Xray binary (Executable):
-  - `/usr/local/bin/xray`
+An older installation may use a different service account. To migrate it, create a dedicated system account and group if they are absent, then set `User=xray` and `Group=xray` under `[Service]` using `sudo systemctl edit xray`. Review access to every configured file before switching the service user, including certificate paths, routing data, and any writable log directory. For a legacy installation, follow the backup and one-server-at-a-time procedure in [Chapter 16](./16_audit_and_harden.md).
 
-+ Xray config directory & file:
-  - `/usr/local/etc/xray/`
-  - `/usr/local/etc/xray/config.json`
+## 5.3 Validate and restart
 
-+ Geo data files (for routing rules):
-  - `/usr/local/share/xray/geoip.dat`
-  - `/usr/local/share/xray/geosite.dat`
+After editing the configuration, use the service account to test it. If the unit uses `-confdir`, use the same directory in the test.
 
-+ Log directory:
-  - `/var/log/xray/`
-  - `/var/log/xray/access.log`
-  - `/var/log/xray/error.log`
+```bash
+sudo -u xray /usr/local/bin/xray run -test -config /usr/local/etc/xray/config.json &&
+  sudo systemctl restart xray &&
+  systemctl is-active xray
+```
 
-+ Systemd service files:
-  - `/etc/systemd/system/xray.service`
-
----
-
-## 5.3 Create a dedicated xray system user
-
-By default, the install script configures the systemd service to run as `User=nobody`. For better security and isolation, we will create a dedicated system user specifically for Xray.
-
-+ create the user with no home directory (`-r`) and no login shell (`-s /usr/sbin/nologin`) :
-  ``` shell
-  sudo useradd -r -s /usr/sbin/nologin xray
-  ```
-+ verify the user was created successfully:
-  ``` shell
-  getent passwd xray
-  ```
-
----
-
-## 5.4 Give the `xray` user ownership of configs and logs
-
-The new `xray` user needs permission to read its configuration file and write to its log directory.
-
-+ change ownership of the config and log directories:
-  ``` shell
-  sudo chown -R xray:xray /usr/local/etc/xray
-  sudo chown -R xray:xray /var/log/xray
-  ```
-
----
-
-## 5.5 Override systemd to run as `xray`
-
-Instead of editing the main `/etc/systemd/system/xray.service` file directly (which could be overwritten during future Xray updates), we create a "drop-in" override file.
-
-+ create the override directory:
-  ``` shell
-  sudo mkdir -p /etc/systemd/system/xray.service.d
-  ```
-+ create the override configuration file :
-  ``` shell
-  sudo bash -c 'cat > /etc/systemd/system/xray.service.d/20-run-as-xray.conf <<EOF
-  [Service]
-  User=xray
-  Group=xray
-  EOF'
-  ```
-+ reload the systemd daemon to apply the changes, then restart Xray :
-  ``` shell
-  sudo systemctl daemon-reload
-  sudo systemctl restart xray
-  ```
-
----
-
-## 5.6 Verify service status and logs
-
-Let's ensure Xray is running cleanly under our new user.
-
-+ check systemd status:
-  ``` shell
-  sudo systemctl status xray
-  ```
-  (You should see `active (running)`).
-+ double-check that the process is actually running under the `xray` user (not `nobody`) :
-  ``` shell
-  ps aux | grep '[x]ray run'
-  ```
-+ Checking Logs (Crucial for Debugging):
-  If Xray says `active (running)` but clients cannot connect, the configuration file is likely wrong. Always check the logs:
-  ``` shell
-  sudo tail -f /var/log/xray/error.log
-  sudo tail -f /var/log/xray/access.log
-  ```
-  (Press Ctrl + C to exit the log tail)..
-+ Check listening ports:
-  ``` shell
-  sudo ss -tulpn | grep xray
-  ```
-
----
-
-## 5.7 Quick checklist for this stage
-
-After finishing this section, you should have:
-
-+ Xray installed at `/usr/local/bin/xray`
-+ A dedicated `xray` system user created.
-+ Xray configuration and log directories owned by `xray:xray`.
-+ A systemd drop-in override forcing the service to run as `User=xray`.
-+ The `xray` service showing as `active (running)`.
-+ The knowledge of how to check Xray's `error.log` and `access.log`.
+Use `sudo journalctl -u xray -n 50 --no-pager` to investigate a failed start. The example in [Chapter 6](./06_reality.md) disables access logging and leaves error output in the journal. For an existing config with explicit file logging, check the paths named under `log`. Keep service logs and private configuration out of published notes. [Xray logging documentation](https://xtls.github.io/en/config/log.html)

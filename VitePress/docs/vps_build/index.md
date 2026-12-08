@@ -1,164 +1,57 @@
 ## Overview
 
-Let's establish a step-by-step guide towards a personal VPS server that runs with 
-+ Debian 12 + BBR
-+ nginx TLS 1.3 + HTTP/2 on port 8443
-+ Xray VLESS + REALITY + VISION on port 443
-+ Fallbacks
-+ Routing
-+ Clients on PC and Android 
+These notes start with a Debian 12 VPS and build up to an HTTPS blog and an Xray service. Examples use `curvature.blog`, role names such as **primary** and **standby**, and placeholders for server addresses, SSH ports, and credentials.
 
-Special Thanks to [this tutorial](https://xtls.github.io/document/)! This note basically follows it, together with the help of ChatGPT to fix some specific problems that does not show up in the tutorial.
+- Set up the account, SSH access, and packages using this page and [Chapter 1](./01_users.md).
+- Build the blog with [nginx](./02_nginx.md), [HTTPS](./04_https.md), and [VitePress deployment](./11_vitepress_deploy.md).
+- Follow [Chapter 5](./05_xray.md) for Xray installation and [Chapter 6](./06_reality.md) for the first client connection.
+- Use [Chapter 14](./14_second_vitepress_origin.md) for a second blog origin and [Chapter 16](./16_audit_and_harden.md) for ongoing security updates and firewall changes.
 
----
+The Xray setup draws on the [Project X guides](https://xtls.github.io/document/).
 
 ## Provisioning and baseline hardening
 
-This section records what I usually do on a fresh Debian 12 VPS before installing any services (nginx / xray / etc.).  
-
-Goal: make sure the system is updated, we have a non-root admin user, and SSH is hardened (avoid easy probing).
-
----
+Start with the provider console so you have a recovery path while setting up access from your own computer.
 
 ## 0.1 Prepare before login
 
-+ collect the following information from your VPS provider
-  + public IP address of the VPS
-  + default login method (often `root` + password, or provider console)
-  + your domain name (A record points to this VPS IP), e.g. `www.curvature.blog`
-    + `DNS` - `Type A` - `Host: www.curvature.blog` - `Auswer: your server IP` - `TTL: 600(default)`
+Find your VPS address, the provider's initial sign-in instructions, and the browser or recovery console. Save access credentials in your password manager. Keep the console open until you have tested a separate SSH session and `sudo`.
 
-+ (recommended) keep a provider console access available
-  + if you accidentally block SSH, the provider console is the “last rescue”
-
----
+For a first blog origin, confirm how your domain should resolve when you reach the [nginx DNS check](./02_nginx.md#_2-4-verify-domain-works-common-pitfall). If you are adding a standby, follow [Chapter 14](./14_second_vitepress_origin.md) and test its address directly before changing public routing.
 
 ## 0.2 First login and system update
 
-+ login to the VPS for the first time (usually as `root`)
-+ update and upgrade packages
-  ``` shell
-  apt update
-  apt upgrade -y
-  ```
-+ (optional) install some basic tools
-  ``` shell
-  apt install -y vim curl wget git unzip
-  ```
-+ (optional) reboot if kernel / libc was upgraded
-  ``` shell
-  reboot
-  ```
+From the provider console, sign in as directed by the provider. At a `root` prompt, refresh package lists and review the proposed upgrade before confirming. If you are already signed in as an administrator, use `sudo` for both commands.
 
----
+```bash
+apt update && apt upgrade
+```
+
+Use [Chapter 16's package and kernel checks](./16_audit_and_harden.md#_16-1-check-what-is-running-and-exposed) to decide whether a new kernel is installed and ready to boot.
 
 ## 0.3 Create a non-root admin user
 
-This is described in `1. Setup new users`, but the idea is part of the baseline hardening:
-
-+ create a non-root user (e.g. `vpsadmin`)
-+ grant sudo privilege
-+ disable `root` login later
-
----
+Create an admin account, add it to Debian's `sudo` group, and test the new account password with `sudo`. [Chapter 1 user setup](./01_users.md#_1-1-create-a-non-root-user)
 
 ## 0.4 SSH hardening checklist
 
-Goal: do not allow direct root login, and do not keep SSH on default port 22.
+Install an SSH public key and confirm a fresh key-only login before disabling SSH passwords and direct root login. Keep the original session open during both tests. [Chapter 13 SSH key login](./13_ssh_key_login.md)
 
-+ edit ssh config
-  ``` shell
-  vim /etc/ssh/sshd_config
-  ```
-
-+ set a custom port
-  + pick a number from $1024 < P < 65535$
-  + example:
-    ```
-    Port 3145
-    ```
-
-+ disable root login
-  + set:
-    ```
-    PermitRootLogin no
-    ```
-
-+ (recommended) restrict password login after key login works
-  + keep:
-    ```
-    PubkeyAuthentication yes
-    ```
-  + later (after confirming ssh key works), set:
-    ```
-    PasswordAuthentication no
-    ```
-
-+ restart ssh service
-  ``` shell
-  systemctl restart ssh
-  ```
-
-+ (important) do **NOT** close the current ssh session yet
-  + open a new terminal on your local machine and test the new port first
-    ``` shell
-    ssh -p 3145 vpsadmin@YOUR_SERVER_IP
-    ```
-  + only close the old session after the new connection works
-
----
+If you choose a custom SSH port, test it as a separate change while the current port is still available. [Chapter 1 SSH port setup](./01_users.md#_1-2-switch-ssh-login-port)
 
 ## 0.5 Firewall / provider rule check
 
-This part depends on your VPS provider. The main idea:
-
-+ make sure the following ports are allowed (at least)
-  + ssh port (example `3145`)
-  + `80` for HTTP (nginx later)
-  + `443` for HTTPS (nginx/xray later)
-
-+ if you use a firewall tool (optional), open ports before enabling it
-+ ``` shell
-  # example with ufw (only if you decide to use ufw)
-  ufw allow 3145/tcp
-  ufw allow 80/tcp
-  ufw allow 443/tcp
-  ufw enable
-  ```
-
----
+Check the provider firewall and Debian's host firewall. Allow the SSH port your session uses and only the inbound ports needed by the services on that VPS. [Chapter 16 firewall setup with timed rollback](./16_audit_and_harden.md#_16-3-add-a-host-firewall-with-timed-rollback)
 
 ## 0.6 Common problems we encountered (and fix)
 
-+ problem: `ssh` shows `Connection refused` after reboot / config change
-  + common causes:
-    + ssh port changed but firewall / provider rule not updated
-    + ssh config syntax error, ssh service failed to restart
-  + fix:
-    + keep old ssh session open while testing new port
-    + use provider console to recover if locked out
-    + re-check `/etc/ssh/sshd_config` and restart ssh again
-
-+ problem: ssh port “became 22 again” unexpectedly
-  + this happened once after risky system/kernel changes
-  + fix:
-    + re-check ssh config after reboot
-    + avoid mixing old backports / mismatched kernel sources on Debian 12
-
-+ problem: `sysctl: command not found`
-  + cause: `sysctl` is located in `/usr/sbin/`, not always in normal user PATH
-  + fix:
-    + run with `sudo` (or use full path)
-    + install `procps` if missing
-
----
+- **SSH refuses the connection or times out.** Use the provider console to check the listener and permitted ports. If the connection reaches SSH but the key is rejected, check the key path, owner, and permissions. [SSH troubleshooting](./13_ssh_key_login.md#troubleshooting) · [Listener and firewall checks](./16_audit_and_harden.md#verify-ssh-access-and-listeners)
+- **The system boots into an older kernel.** Compare the running kernel with the installed images and the kernel metapackage. [Chapter 16 kernel checks](./16_audit_and_harden.md#_16-1-check-what-is-running-and-exposed)
+- **`sysctl` is missing from the shell's path.** Use the full path or install the Debian package that provides it. [Chapter 7](./07_bbr.md)
 
 ## 0.7 A quick final checklist for this stage
 
-After finishing baseline hardening, make sure:
-
-+ you can login with `vpsadmin` using the new ssh port
-+ `root` cannot login via ssh
-+ `sudo` works for `vpsadmin`
-+ system packages are upgraded
-+ you still have a rescue path (provider console)
+- A fresh SSH connection works with the admin key, and the admin can run `sudo`.
+- The SSH server's effective settings disable direct root login and password login.
+- The current packages, running kernel, and allowed inbound ports match the checks in Chapter 16.
+- The provider console is available for recovery.

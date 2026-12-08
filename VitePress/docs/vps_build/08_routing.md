@@ -1,102 +1,45 @@
-## More on Xray - Routing and DNS
+# 8. Configure Xray routing and DNS
 
-In this section, we configure Xray's internal routing to control how outbound traffic is handled.
+Start from a working profile from [Chapter 6](./06_reality.md). Inbounds accept client connections. Outbounds define how selected traffic leaves Xray. Routing rules are evaluated in order, with the first match selecting an outbound. In this example, unmatched traffic uses the first outbound, which makes a direct connection from the VPS. [Xray routing reference](https://xtls.github.io/en/config/routing.html)
 
-Goal: Block ads, restrict access to local LAN IP addresses for security, prevent connections to specific regions, and secure our DNS queries.
+## 8.1 Add a routing policy
 
----
+Merge these top-level fields into your existing configuration alongside `inbounds`. Replace `YOUR_DOH_HOST` with the hostname of your chosen DNS-over-HTTPS resolver. Check its documented URL path and change `/dns-query` if required. If an outbound already exists, reuse its tag or update the rules that reference it.
 
-## 8.1 The Concept of Routing and Outbounds
-
-Xray evaluates every connection passing through the proxy against a set of `rules` in the `routing` object. Depending on what rule is matched, the traffic is sent to a specific `outboundTag`.
-
-To make routing work, we must define at least two outbounds :
-+ `direct` (protocol: `freedom`): This is the default exit to the normal internet.
-+ `block` (protocol: `blackhole`): Any traffic sent here is instantly dropped.
-
----
-
-## 8.2 Our Specific Routing Rules Explained
-
-Our setup uses three main blocking rules :
-
-+ Block Private IPs (`geoip:private`)
-  - This blocks destinations like `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16`.
-  - Why: For a VPS proxy, this is a security measure. It prevents the proxy from being used to probe the server's internal local network. Note that while connected to the VPN, you won't be able to reach your home router's local web GUI through the tunnel.
-+ Block specific regions (`geoip:cn`)
-  - Any destination whose IP falls within China's IP ranges is immediately blackholed.
-  - Why: If your goal is to strictly prevent traffic to/from CN servers while on the proxy, this rule enforces it. (Remove this rule if you ever want to access those sites through the VPS).
-+ Block Ads and Trackers (`geosite:category-ads-all`)
-  - This uses Xray's built-in `geosite.dat` file to drop connections to known ad and tracker domains.
-  - Why: Less tracking and cleaner browsing. (Note: If a webpage breaks or only half-loads, it might be because this rule blocked a required tracking script).
-
-Any traffic that does not match these three block rules simply flows out via the default `direct` outbound.
-
----
-
-## 8.3 DNS Configuration (DoH)
-
-To prevent the VPS's Internet Service Provider (ISP) from snooping on the domains you visit, we force Xray to resolve DNS queries securely using DNS-over-HTTPS (DoH).
-+ We set the primary DNS server to Cloudflare's DoH: `https+local://1.1.1.1/dns-query`.
-+ We use `localhost` as a fallback.
----
-
-## 8.4 The Complete Routing JSON Snippet
-
-Here are the `dns`, `routing`, and `outbounds` objects that go into your `/usr/local/etc/xray/config.json` (placed alongside `log` and `inbounds`) :
-``` JSON
+```json
+{
   "dns": {
-    "servers": [
-      "https+local://1.1.1.1/dns-query",
-      "localhost"
-    ]
+    "servers": ["https+local://YOUR_DOH_HOST/dns-query"]
   },
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom"
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole"
+    }
+  ],
   "routing": {
     "domainStrategy": "IPIfNonMatch",
     "rules": [
       {
         "type": "field",
-        "ip": [
-          "geoip:private"
-        ],
-        "outboundTag": "block"
-      },
-      {
-        "type": "field",
-        "ip": [
-          "geoip:cn"
-        ],
-        "outboundTag": "block"
-      },
-      {
-        "type": "field",
-        "domain": [
-          "geosite:category-ads-all"
-        ],
+        "ip": ["geoip:private"],
         "outboundTag": "block"
       }
     ]
-  },
-  "outbounds": [
-    {
-      "tag": "direct",
-      "protocol": "freedom",
-      "settings": {}
-    },
-    {
-      "tag": "block",
-      "protocol": "blackhole",
-      "settings": {}
-    }
-  ]
+  }
+}
 ```
 
----
+The rule rejects requests that match Xray's private-address list. `IPIfNonMatch` lets Xray resolve a destination hostname and retry IP matching when the first pass finds no rule. The direct outbound can resolve that hostname again when it connects. If you need to enforce the restriction for every outgoing connection, also apply an OS egress policy to the Xray service. [Xray routing reference](https://xtls.github.io/en/config/routing.html) · [Freedom outbound](https://xtls.github.io/en/config/outbounds/freedom.html)
 
-## 8.5 Quick checklist for this stage
+The `https+local` resolver is used by Xray on the VPS. Its own endpoint hostname is initially resolved by the system, and this setting applies to lookups that use Xray's DNS module. Client and system-wide DNS have their own settings. [Xray DNS reference](https://xtls.github.io/en/config/dns.html)
 
-After applying these blocks to your configuration:
-+ Xray must securely resolve domains via `1.1.1.1` DoH.
-+ Local network addresses (`192.168.x.x`, etc.) are blocked through the proxy.
-+ Ads and trackers are blackholed.
-+ `sudo systemctl restart xray` runs without syntax errors.
+If your deployment needs more restrictive rules, put specific blocks before broader rules. For example, a domain rule with `geosite:category-ads-all` can block an ads category when that entry exists in the installed data. A rule matching the `bittorrent` protocol requires inbound sniffing and only covers traffic Xray recognizes. Use the same block outbound for either optional rule. See [Chapter 16](./16_audit_and_harden.md) for maintaining routing data and host-level controls. [Xray geodata reference](https://xtls.github.io/en/config/geodata.html)
+
+## 8.2 Verify the change
+
+Keep a private copy of the last working configuration. Check the updated file and restart using [Chapter 5](./05_xray.md). From an existing client, confirm a known public HTTPS destination still works. If you have an internal test destination you control, verify that the private-address policy rejects it. If the service fails to start, check the journal for a missing routing data file, an unknown tag, or a JSON error, then restore the working configuration if needed.

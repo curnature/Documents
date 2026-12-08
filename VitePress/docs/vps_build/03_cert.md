@@ -1,144 +1,137 @@
-## Certificates with acme.sh (webroot) + permissions
+# 3. Certificates with acme.sh (webroot) + permissions
 
-In this section, we obtain TLS certificates for `www.curvature.blog` using `acme.sh` and `webroot` mode.  
-
-Goal: we can issue a cert successfully, and install the cert/key to a stable path for nginx (e.g. `/etc/nginx/cert/`).  
-
-Key idea: `webroot` mode requires nginx web root to be writable (at least temporarily) so ACME challenge files can be created.
-
----
+The primary's first Let's Encrypt certificate covers `www.curvature.blog`. Its HTTP-01 challenge starts on port 80 of the server already serving the hostname. Keep the challenge files in a dedicated nginx location so the renewal can continue when you change the blog's document root. For issuing on a standby before public DNS points at it, use [Chapter 14's DNS-01 setup](./14_second_vitepress_origin.md#_14-3-issue-the-initial-certificate-through-porkbun-dns). [Let's Encrypt challenge types](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)
 
 ## 3.1 Install acme.sh under a normal user
 
-We run `acme.sh` under our non-root user (e.g. `vpsadmin`).
+Sign in to the primary as the account that will run renewals. For this example it is the normal admin account from Chapter 1, `siteadmin`. For an existing installation, use the account that already owns its acme.sh configuration and cron entry.
 
-+ install `acme.sh`
-  ``` shell
-  wget -O - https://get.acme.sh | sh
-  ```
+Install the prerequisites and activate Debian's cron service:
 
-+ reload shell environment (so `acme.sh` command is available)
-  ``` shell
-  source ~/.bashrc
-  ```
+```bash
+sudo apt install ca-certificates curl cron openssl
+sudo systemctl enable --now cron
+```
 
-+ (optional) upgrade acme.sh and enable auto-upgrade
-  ``` shell
-  acme.sh --upgrade --auto-upgrade
-  ```
+In that same account's shell, use the official installer. Enter your contact email at the prompt.
 
----
+```bash
+read -r -p 'Email for the ACME account: ' ACME_EMAIL
+installer="$(mktemp)"
+if curl -fsSL https://get.acme.sh -o "$installer" && sh "$installer" "email=$ACME_EMAIL"; then
+    "$HOME/.acme.sh/acme.sh" --version
+    crontab -l
+else
+    printf '%s\n' 'acme.sh installation failed. Check the output before continuing.' >&2
+fi
+rm -f -- "$installer"
+```
+
+Continue once the version check succeeds and `crontab -l` shows a daily `acme.sh --cron` entry for this account. In the root-shell variant used by [the standby](./14_second_vitepress_origin.md#_14-3-issue-the-initial-certificate-through-porkbun-dns), run the installer from that root shell so the client's home is `/root/.acme.sh`. [acme.sh installation and cron](https://github.com/acmesh-official/acme.sh)
 
 ## 3.2 Choose CA (ZeroSSL vs Let's Encrypt)
 
-At some point, `acme.sh` may default to ZeroSSL and ask for account email / EAB credentials.  
-We switched to Let's Encrypt for simplicity.
-
-+ set default CA to Let's Encrypt
-  ``` shell
-  acme.sh --set-default-ca --server letsencrypt
-  ```
-
----
+Pass `--server letsencrypt` at issuance to select Let's Encrypt explicitly. Run `"$HOME/.acme.sh/acme.sh" --set-default-ca --server letsencrypt` if you also want it as the account's default for future new certificates. [acme.sh CA options](https://github.com/acmesh-official/acme.sh/wiki/Server)
 
 ## 3.3 Prepare Webroot Permissions (Crucial Step)
 
-If `/var/www/html` is owned by `root`, `acme.sh` (running as `vpsadmin`) will fail to create the `.well-known` challenge directory, resulting in a `Permission denied` error.
+On a fresh setup, create the challenge directory as the issuing account using `sudo`. The issuing user writes the token file there and nginx reads it.
 
-+ change ownership of webroot to allow `vpsadmin` to write
-+ ensure nginx (`www-data`) can still read it by setting permissions to `755`
-  ``` shell
-  sudo chown -R vpsadmin:vpsadmin /var/www/html
-  sudo chmod -R 755 /var/www/html
-  ```
+```bash
+challenge_dir=/var/lib/acme-http/.well-known/acme-challenge
+sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 755 "$challenge_dir"
+```
 
----
+In the active **HTTP** `server` block from [Chapter 2](./02_nginx.md#_2-3-add-a-server-block-for-your-domain), add this location next to the existing `location /`:
+
+```nginx
+location ^~ /.well-known/acme-challenge/ {
+    root /var/lib/acme-http;
+    try_files $uri =404;
+}
+```
+
+Test and reload nginx. Make a temporary test file as the issuing account and print its public path:
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+probe="$(mktemp "$challenge_dir/webroot-check.XXXXXXXX")"
+printf '%s\n' 'acme webroot ready' > "$probe"
+chmod 644 "$probe"
+printf 'http://www.curvature.blog/.well-known/acme-challenge/%s\n' "$(basename "$probe")"
+```
+
+Open the printed URL from your computer and look for `acme webroot ready`. Then remove the test file from the same Debian session with `rm -- "$probe"`. The rest of the web root can keep its existing ownership and permissions. [nginx request routing](https://nginx.org/en/docs/http/request_processing.html)
 
 ## 3.4 Issue certificate using webroot mode
 
-`webroot` mode works like this:
-+ ACME server asks you to prove domain ownership
-+ `acme.sh` writes a challenge file into `<webroot>/.well-known/acme-challenge/...`
-+ ACME server fetches that file from your domain via HTTP (port 80).
+Check that public DNS reaches this server on TCP port 80. If there is an AAAA record, check that the IPv6 address also serves the challenge. Let's Encrypt tries IPv6 first when both address families are published. [Firewall checklist](./index.md#_0-5-firewall-provider-rule-check) · [Let's Encrypt IPv6 behavior](https://letsencrypt.org/docs/ipv6-support/)
 
-This requires:
-+ `www.curvature.blog` must already point to your VPS IP.
-+ nginx must already serve HTTP on port 80.
+From the same issuing account, run:
 
-Issue the cert:
-``` shell
-acme.sh --issue \
-  -d www.curvature.blog \
-  --webroot /var/www/html
+```bash
+"$HOME/.acme.sh/acme.sh" --issue --server letsencrypt --keylength ec-384 \
+  -d www.curvature.blog --webroot /var/lib/acme-http
 ```
-After success, the cert and key are temporarily stored under the acme.sh home directory (e.g., `~/.acme.sh/www.curvature.blog_ecc/`).
 
----
+Expect a successful certificate issue for `www.curvature.blog`. If validation fails, start with the public test URL in section 3.3. Use [Chapter 15's DNS-01 migration](./15_cloudflare_dns_renewal.md#_15-2-migrate-certificate-renewal-on-both-origins) when a Cloudflare load balancer can send the challenge request to either VPS.
 
 ## 3.5 Prepare Cert Directory
 
-We want nginx to read certs from a stable system path: `/etc/nginx/cert/`
-+ create the directory if missing
-  ``` shell
-  sudo mkdir -p /etc/nginx/cert
-  ```
-+ grant `vpsadmin` ownership of the directory so `acme.sh` can install files there (otherwise you will get `touch: cannot touch... Permission denied`).
-  ``` shell
-  sudo chown vpsadmin:vpsadmin /etc/nginx/cert
-  ```
+On a fresh install, create stable destinations owned by the issuing account so cron can update them. Keep the private key readable only by that owner and root. The commands below preserve existing certificate files.
 
----
-
-## 3.6 Install cert/key and setup Auto-Renew
-Certificates renew automatically because `acme.sh` runs on a cron schedule. But nginx must be reloaded to pick up the updated cert files. We use `--reloadcmd` so that every renewal automatically reloads nginx.
-+ install the cert and define the reload command:
-  ``` shell
-  acme.sh --install-cert -d www.curvature.blog \
-  --key-file       /etc/nginx/cert/www.curvature.blog.key \
-  --fullchain-file /etc/nginx/cert/www.curvature.blog.fullchain.cer \
-  --reloadcmd      "sudo systemctl reload nginx"
-  ```
-⚠️ <span style="color: red;">Edge Case (Re-running the command)</span>: If you ever need to re-run this install command after you have locked down the file permissions (Step 3.8), acme.sh will fail with cp: cannot open ... for reading: Permission denied. To fix this, you must temporarily give vpsadmin ownership of the files before installing again:
-``` shell
-sudo chown vpsadmin:vpsadmin /etc/nginx/cert/www.curvature.blog.key /etc/nginx/cert/www.curvature.blog.fullchain.cer
+```bash
+cert_dir=/etc/nginx/cert
+issuing_user="$(id -un)"
+issuing_group="$(id -gn)"
+sudo mkdir -p "$cert_dir"
+test -e "$cert_dir/www.curvature.blog.key" \
+  || sudo install -o "$issuing_user" -g "$issuing_group" -m 600 /dev/null "$cert_dir/www.curvature.blog.key"
+test -e "$cert_dir/www.curvature.blog.fullchain.cer" \
+  || sudo install -o "$issuing_user" -g "$issuing_group" -m 644 /dev/null "$cert_dir/www.curvature.blog.fullchain.cer"
 ```
 
----
+For an existing installation, check the ownership, access, and paths of its two certificate files before reusing them. The acme.sh installation command preserves those files' existing modes. [acme.sh certificate installation](https://github.com/acmesh-official/acme.sh)
+
+## 3.6 Install cert/key and setup Auto-Renew
+
+For the non-root setup in this chapter, first configure and verify [the reload permission in section 3.7](#_3-7-allow-passwordless-nginx-reload-required-for-cron). Back in the issuing account's shell, install the ECC certificate:
+
+```bash
+"$HOME/.acme.sh/acme.sh" --install-cert -d www.curvature.blog --ecc \
+  --key-file /etc/nginx/cert/www.curvature.blog.key \
+  --fullchain-file /etc/nginx/cert/www.curvature.blog.fullchain.cer \
+  --reloadcmd 'sudo -n /usr/sbin/nginx -t && sudo -n /usr/bin/systemctl reload nginx'
+```
+
+This installs the files and saves the deployment paths and reload command for renewal. nginx should reference the installed copies. Check that the install finishes successfully, the key file is non-empty, and the chain lists the expected hostname and validity dates:
+
+```bash
+test -s /etc/nginx/cert/www.curvature.blog.key
+openssl x509 -in /etc/nginx/cert/www.curvature.blog.fullchain.cer \
+  -noout -dates -ext subjectAltName
+```
 
 ## 3.7 Allow passwordless nginx reload (Required for Cron)
 
-Because `--reloadcmd` runs automatically in the background via cron under the `vpsadmin` user, it cannot prompt for a `sudo` password. We must explicitly allow `vpsadmin` to reload nginx without a password.
-+ edit the sudoers file
-  ``` shell
-  sudo visudo
-  ```
-+ add this exact line to the bottom of the file:
-  ```
-  vpsadmin ALL=(root) NOPASSWD: /usr/bin/systemctl reload nginx
-  ```
+Cron cannot answer a sudo prompt. On the primary, use `sudo visudo -f /etc/sudoers.d/acme-nginx-reload`, then add the following line. Replace `siteadmin` with the account that owns the primary acme.sh installation.
 
----
+```text
+siteadmin ALL=(root) NOPASSWD: /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx
+```
 
-# 3.8 Restrict permissions again (Crucial for Security)
+Test from that account with an uncached sudo login before running `--install-cert`. Both commands should succeed without a password prompt.
 
-After issuing the cert and installing it to the nginx path, it is critical to restrict permissions so your private key isn't exposed.
+```bash
+sudo -k -n /usr/sbin/nginx -t && sudo -k -n /usr/bin/systemctl reload nginx
+```
 
-Our final goal: Let `vpsadmin` own the directory (so `acme.sh` can overwrite files on renewal), but lock down the files so only `root` (and Nginx) can read the private key.
-+ apply the final security permissions:
-  ``` shell
-  sudo chown -R vpsadmin:vpsadmin /etc/nginx/cert
-  sudo chmod 700 /etc/nginx/cert
-  sudo chmod 600 /etc/nginx/cert/www.curvature.blog.key
-  sudo chmod 644 /etc/nginx/cert/www.curvature.blog.fullchain.cer
-  ```
+The rule grants only an nginx syntax test and reload. When acme.sh runs as root on the standby, its hook can run those commands directly. [Debian sudoers reference](https://manpages.debian.org/bookworm/sudo/sudoers.5.en.html)
 
---- 
+## 3.8 Restrict permissions again (Crucial for Security)
 
-# 3.9 Quick checklist for this stage
-After finishing this section, you should have:
-+ `acme.sh` installed and configured for Let's Encrypt.
-+ `webroot` permissions cleanly configured for ACME challenges.
-+ A successfully issued certificate for `www.curvature.blog`
-+ Cert/key installed securely under `/etc/nginx/cert/`
-+ Passwordless `sudo` configured so `acme.sh` can automatically run `systemctl reload nginx` upon renewal
-+ File and directory permissions strictly tightened.
+Run `sudo stat -c '%U:%G %a %n' /etc/nginx/cert/www.curvature.blog.{key,fullchain.cer}`. Expect mode `600` for the key, with the issuing account still able to overwrite its installed copy at renewal. The certificate chain can be readable at `644`. Apply any permission corrections to the two files individually.
+
+## 3.9 Quick checklist for this stage
+
+Check the public challenge path, the installed certificate's hostname and dates, the non-interactive reload, and the issuing account's cron entry. When a scheduled renewal is due, check that the installed certificate and the certificate nginx presents both update. Continue with [Chapter 4](./04_https.md).

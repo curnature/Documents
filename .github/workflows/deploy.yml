@@ -72,15 +72,41 @@ jobs:
           name: vitepress-site
           path: ${{ env.SITE_PATH }}
 
-      - name: Deploy to LA via rsync
-        uses: easingthemes/ssh-deploy@main
+      - name: Deploy to LA via restricted rsync
+        shell: bash
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_KEY }}
-          REMOTE_HOST: ${{ secrets.SERVER_IP }}
-          REMOTE_USER: ${{ secrets.SERVER_USER }}
-          REMOTE_PORT: ${{ secrets.SERVER_PORT }}
-          SOURCE: ${{ env.SITE_PATH }}/
-          TARGET: "/var/www/html/"
+          LA_HOST: ${{ secrets.SERVER_IP }}
+          LA_PORT: ${{ secrets.SERVER_PORT }}
+          LA_DEPLOY_KEY: ${{ secrets.LA_DEPLOY_KEY }}
+          LA_HOST_KEY: ${{ secrets.LA_HOST_KEY }}
+        run: |
+          : "${LA_HOST:?Set the SERVER_IP Actions secret}"
+          : "${LA_PORT:?Set the SERVER_PORT Actions secret}"
+          : "${LA_DEPLOY_KEY:?Set the LA_DEPLOY_KEY Actions secret}"
+          : "${LA_HOST_KEY:?Set the LA_HOST_KEY Actions secret}"
+          test -s "$SITE_PATH/index.html"
+
+          umask 077
+          printf '%s\n' "$LA_DEPLOY_KEY" | tr -d '\r' > "$RUNNER_TEMP/la-key"
+          printf 'la %s\n' "$LA_HOST_KEY" | tr -d '\r' > "$RUNNER_TEMP/la-known-hosts"
+          cat > "$RUNNER_TEMP/la-ssh.conf" <<EOF
+          Host la
+            HostName $LA_HOST
+            Port $LA_PORT
+            User blogdeploy
+            IdentityFile "$RUNNER_TEMP/la-key"
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            HostKeyAlias la
+            UserKnownHostsFile "$RUNNER_TEMP/la-known-hosts"
+            GlobalKnownHostsFile /dev/null
+          EOF
+
+          # The server-side rrsync restriction anchors this destination to the LA blog root.
+          rsync -rtz --delay-updates --itemize-changes \
+            -e "ssh -F '$RUNNER_TEMP/la-ssh.conf'" \
+            "$SITE_PATH/" la:./
 
   deploy-phoenix:
     name: Deploy to Phoenix

@@ -42,4 +42,4 @@ If your deployment needs more restrictive rules, put specific blocks before broa
 
 ## 8.2 Verify the change
 
-Keep a private copy of the last working configuration. Check the updated file and restart using [Chapter 5](./05_xray.md). From an existing client, confirm a known public HTTPS destination still works. If you have an internal test destination you control, verify that the private-address policy rejects it. If the service fails to start, check the journal for a missing routing data file, an unknown tag, or a JSON error, then restore the working configuration if needed.
+Keep a private copy of the last working configuration. Use [the Xray config test and restart in Chapter 5](./05_xray.md#_5-3-validate-and-restart). From an existing client, confirm a known public HTTPS destination still works. If you have an internal test destination you control, verify that the private-address policy rejects it. If the service fails to start, use the journal command in that section to look for a missing routing data file, an unknown tag, or a JSON error, then restore the working configuration if needed.

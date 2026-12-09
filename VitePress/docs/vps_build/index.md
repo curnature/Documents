@@ -9,6 +9,15 @@ These notes start with a Debian 12 VPS and build up to an HTTPS blog and an Xray
 
 The Xray setup draws on the [Project X guides](https://xtls.github.io/document/).
 
+## How to read the commands
+
+- Use the shell named above each example. Most Bash blocks run on the Debian VPS. Some run on your own computer, as indicated in the surrounding text. Run PowerShell blocks in PowerShell on Windows.
+- Replace values such as `YOUR_SERVER_IP` with your own values before running a command. Keep the surrounding quotes. In Bash, a trailing `\` joins the next line to the current command. PowerShell uses a trailing backtick for the same purpose. In either shell, keep the continuation character at the end of the line.
+- The command name comes first, followed by options and values such as a filename or hostname. Options are case-sensitive on many tools. A short option like `-p` can mean different things in different commands.
+- `sudo` runs the following command with elevated privileges, usually as `root`. It may ask for your own account password. If you are already in a root shell, the commands for that shell omit `sudo`.
+
+[Bash manual](https://manpages.debian.org/bookworm/bash/bash.1.en.html) · [PowerShell command parsing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing) · [Debian sudo manual](https://manpages.debian.org/bookworm/sudo/sudo.8.en.html)
+
 ## Provisioning and baseline hardening
 
 Start with the provider console so you have a recovery path while setting up access from your own computer.
@@ -26,6 +35,8 @@ From the provider console, sign in as directed by the provider. At a `root` prom
 ```bash
 apt update && apt upgrade
 ```
+
+`apt update` refreshes Debian's package lists from the configured repositories. `apt upgrade` uses those lists to install available updates. Bash's `&&` runs the second command only if the first succeeds. [Debian APT manual](https://manpages.debian.org/bookworm/apt/apt.8.en.html)
 
 Use [Chapter 16's package and kernel checks](./16_audit_and_harden.md#_16-1-check-what-is-running-and-exposed) to decide whether a new kernel is installed and ready to boot.
 

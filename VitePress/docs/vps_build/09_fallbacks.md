@@ -12,6 +12,8 @@ Keep the current public nginx listener while preparing and testing the loopback 
 sudo ss -ltnp '( sport = :443 or sport = :4433 or sport = :8443 )'
 ```
 
+Use the [same port filter as Chapter 2](./02_nginx.md#_2-5-common-problems-we-encountered-and-fix). Here `or` joins three port matches and the parentheses group them into one filter. [Debian ss filters](https://manpages.debian.org/bookworm/iproute2/ss.8.en.html)
+
 In the existing nginx HTTPS server block for `www.curvature.blog`, add a second listener for loopback. On Debian 12's nginx 1.22, it looks like this when the site uses HTTP/2.
 
 ```nginx
@@ -26,7 +28,12 @@ sudo nginx -t && sudo systemctl reload nginx &&
     -o /dev/null -w 'HTTP %{http_code}\n' https://www.curvature.blog/
 ```
 
-Expect `200`. Check the homepage and a nested page to confirm nginx is serving VitePress. `--connect-to` changes the network address and port while keeping the original HTTP hostname, TLS server name, and certificate validation. [nginx HTTP/2](https://nginx.org/en/docs/http/ngx_http_v2_module.html) · [curl connection override](https://curl.se/docs/manpage.html#--connect-to)
+The [nginx syntax check and reload](./04_https.md#_4-4-test-nginx-config-and-reload) must both pass before curl runs. Keep the [HTTP check options from Chapter 2](./02_nginx.md#_2-4-verify-domain-works-common-pitfall) and add these options.
+
+- `--connect-to HOST:PORT:NEW_HOST:NEW_PORT` matches the URL's host and port, then opens the connection to the new host and port. Here it connects to `127.0.0.1:8443` while still requesting `www.curvature.blog` and verifying the certificate for that name.
+- The [output option `-o`](./03_cert.md#_3-1-install-acme-sh-under-a-normal-user) now points to `/dev/null` to discard the response body. `-w 'HTTP %{http_code}\n'` prints the HTTP status after the request and ends the line with `\n`.
+
+Expect `HTTP 200`. Check the homepage and a nested page to confirm nginx is serving VitePress. [nginx HTTP/2](https://nginx.org/en/docs/http/ngx_http_v2_module.html) · [curl options](https://curl.se/docs/manpage.html#--connect-to)
 
 ## 9.2 Verify both services through Xray on 4433
 
@@ -49,14 +56,25 @@ curl --noproxy '*' -fsS --connect-to "www.curvature.blog:443:${origin_ip}:4433" 
   -o /dev/null -w 'HTTP %{http_code}\n' https://www.curvature.blog/
 ```
 
-In Windows PowerShell, start with `$OriginIp = Read-Host 'Origin IPv4 address'`, use `curl.exe` and `-o NUL`, substitute `${OriginIp}` in the address, and put the command on one line. Expect `200` with normal certificate verification. Also reconnect with the existing authenticated Xray client profile on `4433` and load a page. Continue after both tests pass. [Xray configuration test](https://xtls.github.io/en/document/command.html)
+Use the [Bash prompt from Chapter 3](./03_cert.md#_3-1-install-acme-sh-under-a-normal-user) to store the address in `origin_ip`. This time `--connect-to` uses that address and the public test port `4433`. Braces around `${origin_ip}` mark the end of the variable name inside the quoted argument.
+
+For the same test in Windows PowerShell, use the following commands.
+
+```powershell
+$OriginIp = Read-Host 'Origin IPv4 address'
+curl.exe --noproxy '*' -fsS --connect-to "www.curvature.blog:443:${OriginIp}:4433" -o NUL -w 'HTTP %{http_code}\n' https://www.curvature.blog/
+```
+
+`Read-Host` shows the prompt and stores the entered address in `$OriginIp`. With `curl.exe` on Windows, `NUL` discards the body like `/dev/null` does on Debian. [PowerShell Read-Host](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/read-host)
+
+Expect `200` with normal certificate verification. Also reconnect with the existing authenticated Xray client profile on `4433` and load a page. Continue after both tests pass. [Xray configuration test](https://xtls.github.io/en/document/command.html)
 
 ## 9.3 Move the public listener to Xray
 
 1. Confirm the other origin is healthy and take this origin out of Cloudflare rotation if applicable. Verify that Xray's effective service account can bind `443`. The standard installer unit grants `CAP_NET_BIND_SERVICE` to its dedicated user.
 2. Change the Xray inbound port from `4433` to `443` and test the updated config. Keep its target at `127.0.0.1:8443`. Delay the restart until nginx has released the public port.
-3. Remove the public `443` listeners from the nginx site configuration on this origin, keeping the loopback listener. Check other enabled nginx server blocks for public `443` listeners too. Run `sudo nginx -t && sudo systemctl reload nginx`. Confirm with `sudo ss -ltnp 'sport = :443'` that there is no conflicting listener before restarting Xray. A graceful reload allows nginx workers to finish existing connections and a failed reload can leave the previous configuration active.
-4. Restart Xray and check `sudo systemctl is-active xray`. Confirm Xray owns public TCP `443` and nginx still listens on `127.0.0.1:8443`. If a service fails, check `sudo journalctl -u xray -b -n 40 --no-pager` or the nginx journal for the original error. Treat configuration excerpts and log identifiers as private.
+3. Remove the public `443` listeners from the nginx site configuration on this origin, keeping the loopback listener. Check other enabled nginx server blocks for public `443` listeners too. Follow [the nginx check and reload](./04_https.md#_4-4-test-nginx-config-and-reload). Confirm with `sudo ss -ltnp 'sport = :443'` that there is no conflicting listener before restarting Xray. This filter now checks only port `443`. A graceful reload allows nginx workers to finish existing connections and a failed reload can leave the previous configuration active.
+4. Restart Xray and check its status as shown in [Chapter 5](./05_xray.md#_5-3-validate-and-restart). Confirm Xray owns public TCP `443` and nginx still listens on `127.0.0.1:8443`. If a service fails, check `sudo journalctl -u xray -b -n 40 --no-pager` or the nginx journal for the original error. The added `-b` limits the log to this boot. Treat configuration excerpts and log identifiers as private.
 5. Repeat the direct HTTPS test from your workstation, now mapping `www.curvature.blog:443` to the origin's `443`. Check a nested page as well. In a copy of the existing client profile, change the connection port to `443` and verify authenticated browsing. Use the origin's direct address or DNS-only hostname for that profile. [Chapter 12: Node profiles](./12_scaling.md)
 6. Re-enable the origin in Cloudflare after direct tests pass. Wait for the monitor to show **Healthy** before repeating the failover check. Remove any temporary `4433` firewall rule after migrating the client profile.
 

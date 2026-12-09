@@ -19,12 +19,16 @@ dig +short NS curvature.blog @1.1.1.1
 dig +short A www.curvature.blog @1.1.1.1
 ```
 
+This uses the compact `dig` format from Chapter 14. `A` requests the IPv4 address for `www` and `@1.1.1.1` sends both queries to that public resolver. The first output should show Cloudflare's assigned nameservers. The second should still show the primary's address while `www` is DNS only. [Chapter 14: dig and nameserver records](./14_second_vitepress_origin.md#_14-3-issue-the-initial-certificate-through-porkbun-dns) · [BIND dig reference](https://bind9.readthedocs.io/en/latest/manpages.html#dig-dns-lookup-utility)
+
 On Windows, the same checks work from PowerShell with these commands.
 
 ```powershell
 Resolve-DnsName curvature.blog -Type NS -Server 1.1.1.1
 Resolve-DnsName www.curvature.blog -Type A -Server 1.1.1.1
 ```
+
+`Resolve-DnsName` performs the query. `-Type` selects which DNS record to request, and `-Server` tells it which resolver to ask. [Microsoft Resolve-DnsName reference](https://learn.microsoft.com/en-us/powershell/module/dnsclient/resolve-dnsname)
 
 [Cloudflare domain onboarding](https://developers.cloudflare.com/fundamentals/manage-domains/add-site/) · [Porkbun nameserver instructions](https://kb.porkbun.com/article/22-how-to-change-nameservers) · [Cloudflare nameserver and DNSSEC steps](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/)
 
@@ -42,7 +46,7 @@ The primary used [Chapter 3's HTTP-01 webroot setup](./03_cert.md#_3-4-issue-cer
 
 ### Test DNS-01 against staging
 
-Use the same Linux account and the same list and order of domain names as the existing production certificate. In this setup the primary used an ordinary login account for a `www`-only certificate, and the standby used root for an apex certificate with `www` included. On the standby, enter the existing root shell with `sudo -i` before running the commands. If your `acme.sh` cron line uses a custom home or configuration directory, use those paths and locate its existing ECC domain configuration before proceeding.
+Use the same Linux account and the same list and order of domain names as the existing production certificate. In this setup the primary used an ordinary login account for a `www`-only certificate, and the standby used root for an apex certificate with `www` included. On the standby, enter a [root login shell as in Chapter 14](./14_second_vitepress_origin.md#_14-3-issue-the-initial-certificate-through-porkbun-dns) before running the commands. If your `acme.sh` cron line uses a custom home or configuration directory, use those paths and locate its existing ECC domain configuration before proceeding.
 
 | Host | Existing issuing account | Existing certificate names, in order | Production certificate configuration |
 | --- | --- | --- | --- |
@@ -64,6 +68,8 @@ else
   printf '%s\n' 'Check the issuing account and production acme.sh paths.'
 fi
 ```
+
+`acme_home` points to the issuing account's installation. `cert_names` is the ordered list of certificate names, and `${cert_names[0]}` takes its first entry. `live_conf` uses that name to find the production ECC configuration. `test -x` checks that the client is executable and `test -s` checks that the live config exists and contains data. The success branch sets `stage_home` to a fresh directory and derives the matching staging config path. If the screen asks you to check the paths, fix those before continuing. [Chapter 3: Non-empty file check](./03_cert.md#_3-6-install-cert-key-and-setup-auto-renew) · [Chapter 10: Create a private temporary directory](./10_snapshot.md#_10-2-create-a-private-configuration-archive)
 
 Run the staging request only after the paths above check out. The subshell keeps your token out of your ongoing shell environment. The separate config home keeps the test account, keys, and certificates away from the production ones.
 
@@ -89,6 +95,10 @@ Run the staging request only after the paths above check out. The subshell keeps
     --issue --dns dns_cf --keylength ec-384 "${domain_args[@]}"
 )
 ```
+
+1. The subshell uses the private file and trace settings covered earlier. `test -d` checks that the scratch directory exists. The `unset` lines clear any inherited Cloudflare credentials or ACME path overrides that could interfere with this run. The first prompt also hides the token. `test -n` checks that both values are nonempty, and `exit 1` ends the subshell with an error if either is blank. [Chapter 10: Subshell and private file settings](./10_snapshot.md#_10-2-create-a-private-configuration-archive) · [Chapter 10: Nonempty input](./10_snapshot.md#_10-3-restore-the-files-you-need) · [Chapter 14: Enter credentials](./14_second_vitepress_origin.md#_14-3-issue-the-initial-certificate-through-porkbun-dns)
+2. The `for` loop builds `domain_args` with a separate `-d` for each name. Quoted `"${domain_args[@]}"` passes every element as its own argument and keeps the order.
+3. `--home` points to the installed client and plugins. `--config-home` saves staging state under the temporary directory, and `--accountconf` explicitly puts its account configuration there. `--server letsencrypt_test` selects the test CA, and `--dns dns_cf` uses the Cloudflare DNS plugin. The issue, domain, and key flags follow Chapter 14. [Chapter 14: Certificate issue](./14_second_vitepress_origin.md#_14-3-issue-the-initial-certificate-through-porkbun-dns)
 
 Look for successful issuance and TXT record cleanup. A fresh staging account exercises the DNS hook even when the production CA still has a valid authorization from an earlier issuance. The test creates an ECC certificate in the isolated directory. Keep serving the existing production certificate.
 
@@ -143,12 +153,17 @@ Wait until any running `acme.sh` job finishes before updating the file. Run this
 )
 ```
 
+1. The first tests require both files to contain data and reject a symbolic link at the production path with `test ! -L`. `LC_ALL=C` gives the checks a byte-oriented locale. `grep -I` ignores binary input and `-q` checks for a match without printing it. `$'\r'` is Bash's notation for a carriage return. `-U` asks grep to read bytes verbatim on platforms that translate line endings. On Debian, grep already reads the input this way. The error message goes to standard error via `>&2`. [Chapter 14: Symlink and file checks](./14_second_vitepress_origin.md#_14-2-configure-the-standby-nginx-site) · [Debian grep options](https://manpages.debian.org/bookworm/grep/grep.1.en.html)
+2. The next checks require the expected hook, a token, a Zone ID, and the live Let's Encrypt URL. `-x` requires a match on the entire line. The quiet checks use extended patterns for the saved DNS settings and a fixed string for the CA URL. [Chapter 13: `grep -E`](./13_ssh_key_login.md#_13-4-disable-ssh-passwords-and-test-again) · [Chapter 13: `grep -F`](./13_ssh_key_login.md#_13-3-test-key-login-before-disabling-passwords)
+3. The two `mktemp` commands make uniquely named files next to `live_conf`. `cp` saves the original contents to the backup. `trap … EXIT` schedules removal of only the temporary edit file when the subshell exits. `awk` passes through the lines that do not match the old DNS settings, and `>` writes them into the temporary file. The matching lines from staging are appended using `>>`. The coreutils delimiter `--` marks the end of options before filenames. [Chapter 3: Temporary files and cleanup](./03_cert.md#_3-1-install-acme-sh-under-a-normal-user)
+4. `bash -n` checks shell syntax without running the configuration. `2>/dev/null` discards the parser's error output so it cannot display a token. After the check, `chmod 600` protects both files and `mv` replaces the production config using the validated file from the same directory. The final `grep` displays only the validation method, CA and next renewal date. [Bash manual](https://manpages.debian.org/bookworm/bash/bash.1.en.html) · [Chapter 13: Private file modes](./13_ssh_key_login.md#install-the-public-key-on-the-vps)
+
 If a check fails, stop and verify the correct account, CA, and domain paths. Keep the backup private. After checking the result, remove the staging directory you created because it contains a token copy and staging private keys. The printed `Le_API` line should show the live Let's Encrypt URL and `Le_Webroot` should contain only `dns_cf`, once or repeated for multiple names.
 
 ### Check the existing scheduler and install hook
 
-- Under the original issuing account, run `crontab -l` and look for `acme.sh --cron` pointing to that account's production home. On Debian, `systemctl is-active cron` confirms the scheduler is running.
-- Inspect the existing install paths locally with `grep -E '^Le_Real(Key|FullChain)Path=' "$live_conf"`. Check that these are the files nginx uses and that this account can replace them. Check for a saved reload hook with `grep -q '^Le_ReloadCmd=' "$live_conf"`. The normal account uses the narrow non-interactive sudo rule from Chapter 3, while the root account can reload nginx directly.
+- Under the original issuing account, run `crontab -l` and look for `acme.sh --cron` pointing to that account's production home. Run `systemctl is-active cron` and look for `active`. [Chapter 3: Inspect the cron entry](./03_cert.md#_3-1-install-acme-sh-under-a-normal-user) · [Chapter 2: Check a service's state](./02_nginx.md#_2-1-install-nginx-and-verify-default-page)
+- Inspect the existing install paths locally with `grep -E '^Le_Real(Key|FullChain)Path=' "$live_conf"`. The expression selects the private-key and certificate-chain paths at the start of their lines. Check that these are the files nginx uses and that this account can replace them. `grep -q '^Le_ReloadCmd=' "$live_conf"` checks for a saved reload hook without printing it. The normal account uses the narrow non-interactive sudo rule from Chapter 3, while the root account can reload nginx directly. [Chapter 3: Nginx reload permission](./03_cert.md#_3-7-allow-passwordless-nginx-reload-required-for-cron)
 - After the renewal is due, confirm that the scheduler obtained a new certificate and nginx is presenting that certificate. Check each origin directly with the correct HTTPS hostname, since a request through Cloudflare shows Cloudflare's edge certificate.
 
 Staging issuance succeeded on both origins, and we checked their live renewal settings and cron entries. Verify the first scheduled production renewal and nginx reload when each certificate comes due.
@@ -212,13 +227,15 @@ curl.exe -sSIL 'https://curvature.blog/vps_build/14_second_vitepress_origin?chec
 
 :::
 
+These tests combine the earlier HEAD and redirect options to show the response headers at both the apex and the destination. The quoted URLs keep the query as part of the same argument. [Chapter 2: curl `-sS`](./02_nginx.md#_2-1-install-nginx-and-verify-default-page) · [Chapter 3: Follow redirects](./03_cert.md#_3-1-install-acme-sh-under-a-normal-user) · [Chapter 4: HEAD requests](./04_https.md#_4-5-verify-tls-1-3-http-2-in-practice)
+
 Look for a `302` with a `Location` on `https://www.curvature.blog` that keeps the path and query string, followed by `200`. Once both tests pass, switch to `301` and repeat them. Browsers can cache a permanent redirect. After enabling the permanent rule, we verified a `301` followed by `200` with the original query string.
 
 [Cloudflare apex-to-www redirect](https://developers.cloudflare.com/rules/url-forwarding/examples/redirect-root-to-www/) · [Redirect settings and cache behavior](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/settings/) · [Cloudflare redirect-only DNS guidance](https://developers.cloudflare.com/fundamentals/manage-domains/redirect-domain/)
 
 ## 15.5 Test failover and recovery
 
-1. Open the nginx access log on both origins, using the path for the blog's nginx server block if it differs from the Debian default. On each VPS, run `sudo tail -n0 -F /var/log/nginx/access.log`.
+1. Open the nginx access log on both origins, using the path for the blog's nginx server block if it differs from the Debian default. On each VPS, run `sudo tail -n0 -F /var/log/nginx/access.log`. `-n0` skips older lines and `-F` keeps watching the filename even if log rotation replaces the file. Press **Ctrl+C** when finished. [Debian tail manual](https://manpages.debian.org/bookworm/coreutils/tail.1.en.html) · [nginx access_log directive](https://nginx.org/en/docs/http/ngx_http_log_module.html#access_log)
 2. From your workstation, make a request through the public `www` URL and find its unique marker in the primary log. Use a fresh marker for each request.
 3. In Cloudflare **Load Balancing → Pools**, turn off the **Enabled** switch for `blog-primary`. Keep the standby pool enabled. Request the same public URL with a new marker and confirm `200` and a matching request in the standby log.
 4. Turn **Enabled** back on for the primary pool. Wait for it to return to Healthy, then verify a request with a third marker reaches the primary again.
@@ -240,6 +257,8 @@ curl.exe -sS -D - -o NUL "https://www.curvature.blog/?failover_probe=${Probe}-$S
 ```
 
 :::
+
+Both examples append a label and a timestamp to the request URL. Bash `$(date +%s)` inserts seconds since the Unix epoch. PowerShell's `ToUnixTimeMilliseconds()` supplies milliseconds. The new curl option `-D` writes the response headers to a file. Its `-` argument sends them to the terminal instead. The body goes to the same discard destination used in Chapter 9. [Chapter 9: curl output options](./09_fallbacks.md#_9-1-stage-nginx-on-loopback) · [Chapter 9: Windows input and NUL](./09_fallbacks.md#_9-2-verify-both-services-through-xray-on-4433) · [Chapter 14: Bash prompts](./14_second_vitepress_origin.md#_14-3-issue-the-initial-certificate-through-porkbun-dns) · [Debian date reference](https://manpages.debian.org/bookworm/coreutils/date.1.en.html)
 
 Enter `baseline` on the first run, `standby` on the second, and `restored` on the third. If `cf-cache-status` shows `HIT`, Cloudflare may have served the response at the edge. Use a URL that bypasses your cache rules for this test and look for its marker in the origin log. In our drill, both origins logged successful `200` probes as Cloudflare switched from primary to standby and back.
 

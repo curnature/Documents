@@ -41,6 +41,8 @@ server {
 }
 ```
 
+`return 301` sends a permanent redirect. `$host` carries the hostname and `$request_uri` preserves the original path and query string. On the HTTPS listener, `ssl` enables TLS. `ssl_certificate` and `ssl_certificate_key` point to the certificate chain and key, and `ssl_protocols TLSv1.3` selects the TLS version. [nginx redirect directive](https://nginx.org/en/docs/http/ngx_http_rewrite_module.html#return)
+
 - Run `sudo nginx -v` to check the version. On nginx 1.25.1 and newer, use `listen 443 ssl;` followed by a separate `http2 on;` directive. The older listen syntax in the example works on Debian's nginx 1.22 series. [nginx HTTP/2 reference](https://nginx.org/en/docs/http/ngx_http_v2_module.html)
 - If DNS advertises IPv6, add the matching `listen [::]:80;` and `listen [::]:443 ssl http2;` lines, or `listen [::]:443 ssl;` with `http2 on;` on newer nginx. Ensure both firewalls allow the intended public traffic. [Firewall checklist](./index.md#_0-5-firewall-provider-rule-check)
 - If multiple TLS sites share the same listener, check the default server's `ssl_protocols` because its protocol setting is used during the handshake. OpenSSL can negotiate supported key-exchange groups such as X25519 using the defaults. [nginx TLS directives](https://nginx.org/en/docs/http/ngx_http_ssl_module.html)
@@ -53,7 +55,7 @@ This error can occur if a TLS 1.3 suite such as `TLS_AES_256_GCM_SHA384` is put 
 
 ## 4.4 Test nginx config and reload
 
-Run these on the VPS. Reload proceeds only if the syntax check passes.
+Run these on the VPS using [the nginx test and reload pattern](./02_nginx.md#_2-3-add-a-server-block-for-your-domain).
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
@@ -63,16 +65,18 @@ For a public HTTPS origin, allow TCP 443 in the provider and Debian firewalls. K
 
 ## 4.5 Verify TLS 1.3 + HTTP/2 in practice
 
-From your computer, check the redirect, the certificate, and the negotiated protocol. In Windows PowerShell, use `curl.exe` in place of `curl`.
+From your computer, check the redirect, the certificate, and the negotiated protocol. In Windows PowerShell, use `curl.exe` in place of `curl` to select the curl executable explicitly.
 
 ```bash
 curl -I http://www.curvature.blog/
 curl --tlsv1.3 --tls-max 1.3 -vI https://www.curvature.blog/
 ```
 
+`-I` makes a HEAD request and prints the response headers. `-v` also shows connection details, including TLS. `--tlsv1.3` requires at least TLS 1.3, and `--tls-max 1.3` caps the version at 1.3.
+
 Expect the HTTP request to return a `301` to the HTTPS URL. The second request should validate the certificate, negotiate TLS 1.3, and return `200`. A curl build with `HTTP2` in its feature list should report `HTTP/2` and ALPN `h2`. On a site behind Cloudflare, public requests test the Cloudflare edge. To check the origin directly, use [the direct HTTPS test in Chapter 14](./14_second_vitepress_origin.md#_14-4-enable-https-and-verify-it-directly). [curl reference](https://curl.se/docs/manpage.html)
 
-To check X25519 explicitly, use OpenSSL 3 from a machine that can reach the origin. Enter the origin's IPv4 address or its direct DNS hostname. `-servername` supplies the TLS server name, `-verify_hostname` checks that name against the certificate, and `-verify_return_error` makes verification errors fail the handshake.
+To check X25519 explicitly, use OpenSSL 3 from a machine that can reach the origin. Use the [same Bash prompt as Chapter 3](./03_cert.md#_3-1-install-acme-sh-under-a-normal-user) to enter the origin's IPv4 address or direct DNS hostname. `-servername` supplies the TLS server name, `-verify_hostname` checks that name against the certificate, and `-verify_return_error` makes verification errors fail the handshake.
 
 ```bash
 read -r -p 'Origin IPv4 address or direct hostname: ' origin
@@ -80,6 +84,8 @@ openssl s_client -brief -tls1_3 -groups X25519 -connect "$origin:443" \
   -servername www.curvature.blog -verify_hostname www.curvature.blog \
   -verify_return_error </dev/null
 ```
+
+`openssl s_client` opens a diagnostic TLS connection to the address and port given by `-connect`. `-brief` prints a short summary. `-tls1_3` limits the protocol to TLS 1.3, and `-groups X25519` offers that key-exchange group. `</dev/null` gives the command empty input so it can finish after the diagnostic connection.
 
 Expect `Protocol version: TLSv1.3`, `Verification: OK`, and an X25519 temporary key in the output. [OpenSSL s_client reference](https://docs.openssl.org/3.0/man1/openssl-s_client/)
 

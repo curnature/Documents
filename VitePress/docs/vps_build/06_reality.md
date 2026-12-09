@@ -12,13 +12,15 @@ Run these on the VPS in a private session. Use OpenSSL for the short ID:
 openssl rand -hex 8
 ```
 
+`xray uuid` generates the UUID for the VLESS user. `xray x25519` generates a server key pair. In `openssl rand`, `8` requests eight random bytes. `-hex` prints them as 16 hexadecimal characters.
+
 Keep the X25519 private key on the server. Client apps label the corresponding client value **Public key** or **Password** depending on their version. Keep the client profile, UUID, and short ID private. If a private key was shared, generate a fresh pair, update the server and client profiles, and verify a connection with the new credentials.
 
 ## 6.2 Configure the server
 
 Use a TLS endpoint you control that supports TLS 1.3 and accepts the name in `serverNames`. The destination must be reachable from the VPS and resolve independently of the Xray listener. If you move the listener later, confirm the destination still reaches the TLS service. [REALITY field reference](https://xtls.github.io/en/config/transports/reality.html)
 
-For a new installation, open `/usr/local/etc/xray/config.json` with `sudoedit` and fill in the values below. For an existing service, back up its configuration and merge the inbound in the correct file. Keep its existing outbound and routing entries. The example uses the current `users`, `method`, and `target` field names. Older working configurations may show the supported names `clients`, `network`, and `dest`. Use one name for each field and validate against the installed core. [VLESS inbound reference](https://xtls.github.io/en/config/inbounds/vless.html) · [Transport reference](https://xtls.github.io/en/config/transport.html)
+For a new installation, run `sudoedit /usr/local/etc/xray/config.json` and fill in the values below. `sudoedit` opens a temporary copy in your editor and saves the edited file using elevated privileges. For an existing service, back up its configuration and merge the inbound in the correct file. Keep its existing outbound and routing entries. The example uses the current `users`, `method`, and `target` field names. Older working configurations may show the supported names `clients`, `network`, and `dest`. Use one name for each field and validate against the installed core. [VLESS inbound reference](https://xtls.github.io/en/config/inbounds/vless.html) · [Transport reference](https://xtls.github.io/en/config/transport.html)
 
 ```json
 {
@@ -61,7 +63,7 @@ For a new installation, open `/usr/local/etc/xray/config.json` with `sudoedit` a
 }
 ```
 
-Validate and restart with the commands in [Chapter 5](./05_xray.md). Then check that the expected process is listening:
+Follow [the Xray config test and restart in Chapter 5](./05_xray.md#_5-3-validate-and-restart). Use [the socket check from Chapter 2](./02_nginx.md#_2-5-common-problems-we-encountered-and-fix) with port `4433`.
 
 ```bash
 sudo ss -ltnp 'sport = :4433'

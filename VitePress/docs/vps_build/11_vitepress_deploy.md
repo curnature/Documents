@@ -40,13 +40,15 @@ npm run docs:build
 test -s docs/.vitepress/dist/index.html
 ```
 
+In the `VitePress` directory, `npm ci` makes a clean install from the versions in `package-lock.json`. `npm run docs:build` runs the script named `docs:build` in `package.json`. The `test -s` check from [Chapter 3](./03_cert.md#_3-6-install-cert-key-and-setup-auto-renew) now checks the generated home page. [npm clean installs](https://docs.npmjs.com/cli/v11/commands/npm-ci/) · [GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+
 The build emits the files under `VitePress/docs/.vitepress/dist/`. The workflow's `build` job uploads that directory as the `vitepress-site` artifact. The primary deployment job waits for `build`, downloads the artifact, and copies its contents over the pinned SSH connection into the directory allowed by `rrsync`. [GitHub workflow artifacts](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts)
 
 In GitHub, open **Actions → Deploy VitePress to VPS → Run workflow** and choose the input corresponding to the primary. Open the run to check the build and primary deploy results. Pushes to `main` also trigger primary deployment. For a standby and a test of the shared artifact on both origins, follow [Chapter 14](./14_second_vitepress_origin.md#_14-6-publish-the-same-build-to-both-origins).
 
 ## 11.6 Fix Nginx displaying the wrong page
 
-If the Debian welcome page still appears after a successful deploy, check the active `server_name` and `root` with `sudo nginx -T`. Open the site file identified there. Point `root` at the directory that received the build and set `index index.html;` so nginx serves VitePress's homepage. Then [test and reload nginx](./04_https.md#_4-4-test-nginx-config-and-reload).
+If the Debian welcome page still appears after a successful deploy, [inspect the active nginx configuration](./02_nginx.md#_2-3-add-a-server-block-for-your-domain) to find the file with the applicable `server_name` and `root`. Point `root` at the directory that received the build and set `index index.html;` so nginx serves VitePress's homepage. Then [test and reload nginx](./04_https.md#_4-4-test-nginx-config-and-reload).
 
 ## 11.7 Fix Nginx 404 errors for Clean URLs
 
@@ -58,7 +60,7 @@ location / {
 }
 ```
 
-The lookup keeps directory index routes, tries the generated HTML, and returns `404` for a missing page. When you also want VitePress to generate extensionless links, enable `cleanUrls: true` in its config after the nginx rule is active. [VitePress clean URLs](https://vitepress.dev/reference/site-config#cleanurls)
+The lookup keeps directory index routes, tries the generated HTML, and returns `404` for a missing page. When you also want VitePress to generate extensionless links, enable `cleanUrls: true` in its config after the nginx rule is active. [nginx `try_files` examples](https://nginx.org/en/docs/http/ngx_http_core_module.html#try_files) · [VitePress clean URLs](https://vitepress.dev/reference/site-config#cleanurls)
 
 [Test and reload nginx](./04_https.md#_4-4-test-nginx-config-and-reload), then request a nested page such as `https://www.curvature.blog/vps_build/01_users`. Expect `200` from an existing page and `404` from a missing one.
 

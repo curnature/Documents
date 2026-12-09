@@ -1,0 +1,13 @@
+# npm installs dependencies from the committed lockfile.
+node_modules/
+npm-debug.log*
+
+# VitePress generates these directories locally and in CI.
+/VitePress/docs/.vitepress/cache/
+/VitePress/docs/.vitepress/.temp/
+/VitePress/docs/.vitepress/dist/
+
+# Desktop file-manager metadata.
+.DS_Store
+Thumbs.db
+Desktop.ini
